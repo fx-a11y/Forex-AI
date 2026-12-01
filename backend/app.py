@@ -1534,6 +1534,59 @@ def process_signal(pair, signal_data):
 
    
 
+# =========================
+# API UNTUK APLIKASI FOREX AI
+# =========================
+
+SUPPORTED_PAIRS = {"XAUUSD", "USDJPY", "EURUSD", "GBPUSD"}
+
+def _api_authorized():
+    """Jika API_ACCESS_KEY disetel, aplikasi wajib mengirim X-API-KEY."""
+    expected = os.getenv("API_ACCESS_KEY")
+    if not expected:
+        return True
+    supplied = request.headers.get("X-API-KEY", "")
+    return supplied == expected
+
+@app.route("/api/health", methods=["GET"])
+def api_health():
+    if not _api_authorized():
+        return jsonify({"status": "error", "message": "API key tidak valid"}), 401
+    return jsonify({
+        "status": "ok",
+        "service": "Forex AI Backend",
+        "supported_pairs": sorted(SUPPORTED_PAIRS)
+    })
+
+@app.route("/api/analyze", methods=["POST"])
+def api_analyze():
+    if not _api_authorized():
+        return jsonify({"status": "error", "message": "API key tidak valid"}), 401
+
+    data = request.get_json(silent=True) or {}
+    pair = str(data.get("pair", "")).upper().replace("/", "").strip()
+    if pair not in SUPPORTED_PAIRS:
+        return jsonify({
+            "status": "error",
+            "message": "Pair tidak didukung",
+            "supported_pairs": sorted(SUPPORTED_PAIRS)
+        }), 400
+
+    try:
+        result = process_signal(pair, {
+            "source": "FOREX_AI_MOBILE",
+            "symbol": pair
+        })
+        return jsonify({"status": "success", **result})
+    except Exception as exc:
+        app.logger.exception("Gagal menjalankan analisis aplikasi untuk %s", pair)
+        return jsonify({
+            "status": "error",
+            "pair": pair,
+            "message": "Analisis gagal diproses. Periksa konfigurasi API dan log backend.",
+            "detail": str(exc)
+        }), 500
+
 @app.route("/pause-debug/<pair>")
 def pause_debug(pair):
     events = get_relevant_events(pair)

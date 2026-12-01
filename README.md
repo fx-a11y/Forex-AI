@@ -1,59 +1,40 @@
 # Forex AI
 
-Proyek aplikasi Android Forex AI yang mengembangkan bot Telegram menjadi aplikasi analisis.
+Aplikasi Android Flutter dan backend Flask untuk analisis XAUUSD, USDJPY, EURUSD, dan GBPUSD.
 
-## Instrumen yang didukung
-- XAUUSD
-- USDJPY
-- EURUSD
-- GBPUSD
-
-## Struktur
-- `backend/`: Flask API dan logika analisis bot lama.
-- `mobile/`: aplikasi Flutter Android.
-- `.github/workflows/build-apk.yml`: build APK otomatis melalui GitHub Actions.
-
-## API backend
-Jalankan backend dengan Python dan dependensi di `backend/requirements.txt`.
-
-Environment variables yang diperlukan:
-- `TWELVE_DATA_API_KEY`: API key Twelve Data.
-- `GEMINI_API_KEY`: API key Gemini.
-- `BOT_TOKEN` dan `CHAT_ID`: tetap digunakan untuk notifikasi Telegram dari webhook lama.
-- `API_ACCESS_KEY`: opsional tetapi disarankan saat backend dibuka ke internet. Jika diisi, aplikasi wajib mengirimkannya sebagai header `X-API-KEY`.
-
-Endpoint aplikasi:
-- `GET /api/health`: pemeriksaan koneksi dan daftar pair.
-- `POST /api/analyze`: menerima JSON `{"pair":"XAUUSD"}` dan menjalankan analisis untuk pair tersebut. Endpoint ini tidak mengirim notifikasi Telegram.
-
-Contoh menjalankan backend dari folder `backend`:
-
-```bash
-pip install -r requirements.txt
-python app.py
-```
-
-## Menghubungkan aplikasi Android
-1. Deploy backend ke layanan hosting yang mendukung aplikasi Flask (misalnya layanan hosting aplikasi Python).
-2. Pastikan URL backend menggunakan HTTPS dan dapat diakses dari internet.
-3. Buka Forex AI → Lainnya.
-4. Isi URL backend, misalnya `https://domain-backend-kamu` (tanpa `/` di akhir).
-5. Jika `API_ACCESS_KEY` diaktifkan pada backend, isi key yang sama pada kolom API Access Key.
-6. Tekan **Simpan Pengaturan**, lalu **Uji Koneksi**.
-7. Buka Analisis, pilih pair, lalu tekan **Jalankan Analisis AI**.
-
-Jangan menaruh `GEMINI_API_KEY` atau `TWELVE_DATA_API_KEY` di aplikasi Android. Simpan kedua key tersebut hanya sebagai environment variables di backend. Untuk penggunaan internet publik, aktifkan `API_ACCESS_KEY` dan gunakan HTTPS.
+## Isi pembaruan
+- Logo launcher Forex AI baru (hitam, biru neon, perak, emas).
+- Pemilihan empat instrumen di aplikasi.
+- Endpoint backend `GET /api/health` dan `POST /api/analyze`.
+- Konfigurasi deployment backend melalui `render.yaml`.
+- Telegram webhook lama tetap dipertahankan.
 
 ## Build APK melalui GitHub Actions
-1. Upload isi repository ke branch `main`.
-2. Buka tab Actions dan jalankan workflow `Build Forex AI APK`, atau push perubahan pada folder `mobile/`.
-3. Unduh artifact `forex-ai-apk` dari hasil workflow yang berhasil.
+1. Upload isi folder repository ini ke repository GitHub `Forex-AI`.
+2. Buka **Actions** dan jalankan workflow **Build Forex AI APK**.
+3. Unduh artifact `forex-ai-apk` setelah workflow berhasil.
 
-## Status fitur
-- Pilihan empat instrumen: tersedia.
-- Form URL backend dan API access key: tersedia.
-- Uji koneksi backend: tersedia.
-- Permintaan analisis dari aplikasi: tersedia setelah backend di-deploy dan API key data dikonfigurasi.
-- Backtest, riwayat persisten, dan notifikasi push aplikasi: belum diimplementasikan.
+## Deploy backend (Render)
+1. Buat Web Service baru dari repository GitHub ini.
+2. Pilih konfigurasi dari `render.yaml` jika tersedia, atau atur:
+   - Root Directory: `backend`
+   - Build Command: `pip install -r requirements.txt`
+   - Start Command: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120`
+3. Tambahkan Environment Variables yang diperlukan di dashboard hosting:
+   - `TWELVE_DATA_API_KEY`
+   - `GEMINI_API_KEY`
+   - `API_ACCESS_KEY`
+   - `BOT_TOKEN` dan `CHAT_ID` jika notifikasi Telegram digunakan
+   - `MARKETAUX_API_KEY`, `DATASECTORS_API_KEY`, `ANTHROPIC_API_KEY` jika fitur terkait digunakan
+4. Deploy. Uji URL `https://alamat-backend/api/health`.
+5. Masukkan URL backend di aplikasi Forex AI → Lainnya → Koneksi Backend → Uji Koneksi.
 
-Catatan: GitHub Actions hanya membangun APK; GitHub bukan server backend yang berjalan terus-menerus. Backend harus di-host terpisah agar aplikasi dapat meminta analisis.
+Catatan: layanan gratis dapat mengalami sleep/cold start dan batas pemakaian. Analisis live hanya berjalan ketika backend aktif dan API pihak ketiga tersedia.
+
+## Endpoint aplikasi
+- `GET /api/health`
+- `POST /api/analyze` dengan JSON `{"pair":"XAUUSD"}` (pair yang didukung: XAUUSD, USDJPY, EURUSD, GBPUSD).
+- Jika `API_ACCESS_KEY` diatur pada backend, request aplikasi harus mengirim header `X-API-KEY` dengan nilai yang sama.
+
+## Keamanan
+Simpan API provider di Environment Variables backend, jangan commit file `.env` atau API key ke GitHub. `API_ACCESS_KEY` yang dimasukkan ke APK dapat diekstrak dari perangkat; ini hanya penghalang dasar, bukan autentikasi kuat. Untuk penggunaan publik, gunakan autentikasi pengguna/token server-side dan pembatasan request.

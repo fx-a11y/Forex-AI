@@ -1538,6 +1538,63 @@ def process_signal(pair, signal_data):
 # API UNTUK APLIKASI FOREX AI
 # =========================
 
+
+def run_technical_backtest(pair, interval="15min", outputsize=1000, spread_points=0.0):
+    """Backtest EMA50/EMA200 + RSI14, entry candle berikutnya, SL 1.5 ATR, TP 2R."""
+    import pandas as pd
+    symbol = f"{pair[:3]}/{pair[3:]}"
+    raw = get_market_data(symbol=symbol, interval=interval, outputsize=outputsize)
+    if not isinstance(raw, dict) or "values" not in raw:
+        raise ValueError(str(raw.get("message") or raw.get("error") or "Data candle tidak tersedia"))
+    df = pd.DataFrame(raw["values"])
+    if len(df) < 230:
+        raise ValueError(f"Data candle hanya {len(df)}. Minimal 230 candle diperlukan.")
+    df = df.iloc[::-1].reset_index(drop=True)
+    for col in ("open", "high", "low", "close"):
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    df = df.dropna(subset=["open", "high", "low", "close"]).reset_index(drop=True)
+    c = df["close"]
+    df["ema50"] = c.ewm(span=50, adjust=False).mean()
+    df["ema200"] = c.ewm(span=200, adjust=False).mean()
+    delta = c.diff()
+    avg_gain = delta.clip(lower=0).rolling(14).mean()
+    avg_loss = (-delta.clip(upper=0)).rolling(14).mean()
+    rs = avg_gain / avg_loss.replace(0, float("nan"))
+    df["rsi"] = 100 - (100 / (1 + rs))
+    pc = c.shift(1)
+    tr = pd.concat([(df.high-df.low), (df.high-pc).abs(), (df.low-pc).abs()], axis=1).max(axis=1)
+    df["atr"] = tr.rolling(14).mean()
+    df = df.dropna().reset_index(drop=True)
+    trades, i = [], 1
+    spread = max(0.0, float(spread_points))
+    while i < len(df)-1:
+        r = df.iloc[i]
+        side = "BUY" if r.ema50 > r.ema200 and 50 <= r.rsi <= 68 and r.close > r.ema50 else ("SELL" if r.ema50 < r.ema200 and 32 <= r.rsi <= 50 and r.close < r.ema50 else None)
+        if not side or r.atr <= 0:
+            i += 1; continue
+        eb = df.iloc[i+1]
+        entry = float(eb.open) + (spread/2 if side == "BUY" else -spread/2)
+        risk = float(r.atr) * 1.5
+        sl, tp = ((entry-risk, entry+2*risk) if side == "BUY" else (entry+risk, entry-2*risk))
+        exit_price, reason, exit_idx = float(df.iloc[-1].close), "END_OF_DATA", len(df)-1
+        for j in range(i+1, len(df)):
+            b = df.iloc[j]
+            hit_sl = float(b.low) <= sl if side == "BUY" else float(b.high) >= sl
+            hit_tp = float(b.high) >= tp if side == "BUY" else float(b.low) <= tp
+            if hit_sl: exit_price, reason, exit_idx = sl, "SL", j; break
+            if hit_tp: exit_price, reason, exit_idx = tp, "TP", j; break
+        pnl = (exit_price-entry) if side == "BUY" else (entry-exit_price)
+        trades.append({"direction":side,"entry":round(entry,6),"exit":round(exit_price,6),"stop_loss":round(sl,6),"take_profit":round(tp,6),"result":reason,"r_multiple":round((pnl-spread)/risk,3),"entry_time":str(eb.get("datetime",eb.get("timestamp",""))),"exit_time":str(df.iloc[exit_idx].get("datetime",df.iloc[exit_idx].get("timestamp","")))})
+        i = exit_idx + 1
+    wins = sum(t["r_multiple"] > 0 for t in trades)
+    gp = sum(t["r_multiple"] for t in trades if t["r_multiple"] > 0)
+    gl = abs(sum(t["r_multiple"] for t in trades if t["r_multiple"] < 0))
+    equity = peak = maxdd = 0.0
+    for t in trades:
+        equity += t["r_multiple"]; peak = max(peak,equity); maxdd = max(maxdd,peak-equity)
+    return {"pair":pair,"strategy":"EMA50/EMA200 + RSI14; SL 1.5 ATR; TP 2R","interval":interval,"candles_used":len(df),"total_trades":len(trades),"wins":int(wins),"losses":len(trades)-int(wins),"win_rate":round(wins/len(trades)*100,2) if trades else 0,"profit_factor":round(gp/gl,3) if gl else ("Infinity" if gp else None),"net_profit_r":round(equity,3),"max_drawdown_r":round(maxdd,3),"spread_cost_assumption":spread,"trades":trades[-100:],"disclaimer":"Backtest teknikal historis, bukan hasil AI/Gemini. Belum memasukkan komisi, swap, slippage variabel, dan kualitas eksekusi broker."}
+
+
 SUPPORTED_PAIRS = {"XAUUSD", "USDJPY", "EURUSD", "GBPUSD"}
 
 def _api_authorized():
@@ -1557,6 +1614,26 @@ def api_health():
         "service": "Forex AI Backend",
         "supported_pairs": sorted(SUPPORTED_PAIRS)
     })
+
+
+@app.route("/api/backtest", methods=["POST"])
+def api_backtest():
+    if not _api_authorized():
+        return jsonify({"status":"error","message":"API key tidak valid"}), 401
+    data = request.get_json(silent=True) or {}
+    pair = str(data.get("pair", "")).upper().replace("/", "").strip()
+    if pair not in SUPPORTED_PAIRS:
+        return jsonify({"status":"error","message":"Pair tidak didukung"}), 400
+    interval = str(data.get("interval", "15min"))
+    if interval not in {"5min", "15min", "1h"}:
+        return jsonify({"status":"error","message":"Timeframe tidak didukung"}), 400
+    try:
+        size = max(250, min(int(data.get("outputsize", 1000)), 5000))
+        spread = max(0.0, min(float(data.get("spread", 0.0)), 100.0))
+        return jsonify({"status":"success", **run_technical_backtest(pair, interval, size, spread)})
+    except Exception as exc:
+        app.logger.exception("Backtest gagal untuk %s", pair)
+        return jsonify({"status":"error","pair":pair,"message":str(exc)}), 502
 
 @app.route("/api/analyze", methods=["POST"])
 def api_analyze():

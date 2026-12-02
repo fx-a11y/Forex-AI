@@ -38,3 +38,11 @@ Catatan: layanan gratis dapat mengalami sleep/cold start dan batas pemakaian. An
 
 ## Keamanan
 Simpan API provider di Environment Variables backend, jangan commit file `.env` atau API key ke GitHub. `API_ACCESS_KEY` yang dimasukkan ke APK dapat diekstrak dari perangkat; ini hanya penghalang dasar, bukan autentikasi kuat. Untuk penggunaan publik, gunakan autentikasi pengguna/token server-side dan pembatasan request.
+
+## Backtest per instrumen (Update 4)
+
+Endpoint `POST /api/backtest` menerima JSON: `{"pair":"XAUUSD","interval":"15min","outputsize":1000,"spread":0.0}`. Pair yang didukung: XAUUSD, USDJPY, EURUSD, GBPUSD. Timeframe: `5min`, `15min`, `1h`.
+
+Strategi awal bersifat teknikal dan deterministik: EMA50/EMA200 + RSI14, entry pada open candle berikutnya, SL 1.5 ATR dan TP 2R. Jika SL dan TP tersentuh pada candle yang sama, hasil dihitung SL terlebih dahulu. Metrik disajikan dalam satuan R, bukan persentase modal. Hasil ini belum memasukkan komisi, swap, slippage variabel, dan detail eksekusi broker. Backtest ini bukan AI/Gemini backtest.
+
+Aplikasi: buka tab Backtest, pilih satu pair dan timeframe, lalu tekan Jalankan Backtest. Jalankan masing-masing instrumen secara terpisah.

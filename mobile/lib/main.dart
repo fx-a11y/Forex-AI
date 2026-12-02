@@ -231,7 +231,7 @@ class _HomePageState extends State<HomePage> {
           const SizedBox(height: 10),
           const _InfoCard(title: 'PENYIMPANAN', value: 'Penyimpanan aman perangkat', subtitle: 'Ketiga key disimpan menggunakan Android secure storage, bukan SharedPreferences.'),
           const _InfoCard(title: 'PENTING UNTUK BACKEND', value: 'Atur juga di hosting', subtitle: 'Salin key ke Environment Variables backend: GEMINI_API_KEY, TWELVE_DATA_API_KEY, dan MARKETAUX_API_KEY. Key di perangkat belum otomatis dikirim ke backend.'),
-          const _InfoCard(title: 'STATUS KONEKSI', value: connectionStatus, subtitle: 'Backend API /api/health'),
+                _InfoCard(title: 'STATUS KONEKSI', value: connectionStatus, subtitle: 'Backend API /api/health'),
           const _InfoCard(title: 'NOTIFIKASI', value: 'Telegram dipertahankan', subtitle: 'Integrasi notifikasi aplikasi akan dikerjakan berikutnya.'),
         ],
         const SizedBox(height: 12),

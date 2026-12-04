@@ -34,7 +34,10 @@ Level entry, stop loss, dan take profit tidak lagi dibuat oleh Gemini. Aplikasi 
 - **Take profit**: tepat sebelum likuiditas terdekat (swing high/low 15M dan 1H, previous day high/low). TP1 minimal RR 1,5 dan TP2 minimal RR 2,5. Jika tidak ada likuiditas yang masuk akal, dipakai 2R dan 3R.
 - **Gemini**: hanya menilai kelayakan setup (setuju atau NO TRADE), confidence, dan alasan. Angka level tidak dapat diubah Gemini.
 
-Data candle yang diambil: 200 (5M), 300 (15M), 300 (1H). Backtest masih memakai strategi EMA/RSI lama, belum memakai mesin level ini.
+Data candle yang diambil: 200 (5M), 300 (15M), 300 (1H), dalam zona waktu UTC.
+
+### Backtest mesin institusional
+Tab Backtest punya pilihan metode. **Mesin institusional** (bawaan) memakai logika arah dan level yang sama persis dengan analisis live, dijalankan berjalan maju (tanpa melihat data masa depan) pada hingga 5000 candle 15M; candle 1H dibentuk dari 15M. Aturan simulasi: order limit di tengah zona berlaku 4 jam, 50% posisi ditutup di TP1 lalu SL dipindah ke breakeven, sisanya menuju TP2; bila SL dan target tersentuh di candle yang sama, SL dihitung lebih dulu; biaya 0,05 R per transaksi. Hasil dipisah juga untuk sesi London/NY (07-20 UTC). Gemini dan filter momentum 5M tidak ikut karena tidak tersedia untuk data historis. Metode *EMA/RSI lama* tetap tersedia sebagai pembanding.
 
 ## Kuota API
 - Satu analisis: 4 request Twelve Data (1 harga + 3 timeframe), 1 request Marketaux, 1 request Gemini bila lolos filter momentum.

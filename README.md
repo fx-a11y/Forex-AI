@@ -26,6 +26,16 @@ Workflow juga menambahkan izin INTERNET pada build release dan membuat ikon laun
 
 Gemini dan Twelve Data wajib; Marketaux opsional (tanpa key, berita dilewati). Nama model Gemini bawaan `gemini-3.6-flash` (sama dengan backend lama) dan dapat diubah di menu Lainnya.
 
+## Mesin level institusional
+Level entry, stop loss, dan take profit tidak lagi dibuat oleh Gemini. Aplikasi menghitungnya dari data (`mobile/lib/levels.dart`):
+- **Arah**: struktur pasar 1H (HH+HL = BUY, LH+LL = SELL), dikonfirmasi EMA 15M/1H.
+- **Entry zone**: zona pullback 15M berupa Fair Value Gap, Order Block, atau EMA50, hanya di area *discount* untuk BUY dan *premium* untuk SELL. Zona dengan konfluensi mendapat skor lebih tinggi.
+- **Stop loss**: di balik origin struktur zona + buffer 0,3 ATR. Setup dengan SL lebih dari 3,5 ATR ditolak.
+- **Take profit**: tepat sebelum likuiditas terdekat (swing high/low 15M dan 1H, previous day high/low). TP1 minimal RR 1,5 dan TP2 minimal RR 2,5. Jika tidak ada likuiditas yang masuk akal, dipakai 2R dan 3R.
+- **Gemini**: hanya menilai kelayakan setup (setuju atau NO TRADE), confidence, dan alasan. Angka level tidak dapat diubah Gemini.
+
+Data candle yang diambil: 200 (5M), 300 (15M), 300 (1H). Backtest masih memakai strategi EMA/RSI lama, belum memakai mesin level ini.
+
 ## Kuota API
 - Satu analisis: 4 request Twelve Data (1 harga + 3 timeframe), 1 request Marketaux, 1 request Gemini bila lolos filter momentum.
 - Satu backtest: 1 request Twelve Data (1000 candle).

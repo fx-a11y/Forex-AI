@@ -1,48 +1,40 @@
-# Forex AI
+# Forex AI v5
 
-Aplikasi Android Flutter dan backend Flask untuk analisis XAUUSD, USDJPY, EURUSD, dan GBPUSD.
+Aplikasi Android Flutter untuk analisis XAUUSD, USDJPY, EURUSD, dan GBPUSD.
+**Tanpa backend dan tanpa Render**: aplikasi memanggil API langsung dari HP.
 
-## Isi pembaruan
-- Logo launcher Forex AI baru (hitam, biru neon, perak, emas).
-- Pemilihan empat instrumen di aplikasi.
-- Endpoint backend `GET /api/health` dan `POST /api/analyze`.
-- Konfigurasi deployment backend melalui `render.yaml`.
-- Telegram webhook lama tetap dipertahankan.
+## Isi Update 5
+- Gemini API dipanggil langsung dari aplikasi (analisis dan keputusan BUY / SELL / NO TRADE).
+- Twelve Data langsung untuk harga dan candle historis (5M, 15M, 1H).
+- Marketaux langsung untuk berita; headline ikut menjadi konteks tambahan bagi Gemini.
+- Tiga API key disimpan di Android Secure Storage (`flutter_secure_storage`).
+- Backtest EMA50/EMA200 + RSI14 untuk empat instrumen dihitung langsung di HP.
+- Logo dan semua tab sebelumnya dipertahankan (Dashboard, Analisis, Backtest, Riwayat, Lainnya).
+- Backend Flask, `render.yaml`, dan `Procfile` dihapus dari paket ini.
 
 ## Build APK melalui GitHub Actions
-1. Upload isi folder repository ini ke repository GitHub `Forex-AI`.
-2. Buka **Actions** dan jalankan workflow **Build Forex AI APK**.
-3. Unduh artifact `forex-ai-apk` setelah workflow berhasil.
+1. Upload isi folder ini ke repository GitHub `Forex-AI`. Hapus folder `backend/` dan file `render.yaml` lama dari repository.
+2. Buka **Actions**, jalankan workflow **Build Forex AI APK**.
+3. Unduh artifact `forex-ai-apk`.
 
-## Deploy backend (Render)
-1. Buat Web Service baru dari repository GitHub ini.
-2. Pilih konfigurasi dari `render.yaml` jika tersedia, atau atur:
-   - Root Directory: `backend`
-   - Build Command: `pip install -r requirements.txt`
-   - Start Command: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120`
-3. Tambahkan Environment Variables yang diperlukan di dashboard hosting:
-   - `TWELVE_DATA_API_KEY`
-   - `GEMINI_API_KEY`
-   - `API_ACCESS_KEY`
-   - `BOT_TOKEN` dan `CHAT_ID` jika notifikasi Telegram digunakan
-   - `MARKETAUX_API_KEY`, `DATASECTORS_API_KEY`, `ANTHROPIC_API_KEY` jika fitur terkait digunakan
-4. Deploy. Uji URL `https://alamat-backend/api/health`.
-5. Masukkan URL backend di aplikasi Forex AI → Lainnya → Koneksi Backend → Uji Koneksi.
+Workflow juga menambahkan izin INTERNET pada build release dan membuat ikon launcher dari `mobile/assets/forex_ai_icon.png`.
 
-Catatan: layanan gratis dapat mengalami sleep/cold start dan batas pemakaian. Analisis live hanya berjalan ketika backend aktif dan API pihak ketiga tersedia.
+## Penggunaan
+1. Buka **Lainnya**, isi Gemini, Twelve Data, dan Marketaux API key, lalu **Simpan Pengaturan**.
+2. **Analisis**: pilih pair, tekan *Jalankan Analisis AI*.
+3. **Backtest**: pilih pair dan timeframe, tekan *Jalankan Backtest*; jalankan per instrumen.
 
-## Endpoint aplikasi
-- `GET /api/health`
-- `POST /api/analyze` dengan JSON `{"pair":"XAUUSD"}` (pair yang didukung: XAUUSD, USDJPY, EURUSD, GBPUSD).
-- Jika `API_ACCESS_KEY` diatur pada backend, request aplikasi harus mengirim header `X-API-KEY` dengan nilai yang sama.
+Gemini dan Twelve Data wajib; Marketaux opsional (tanpa key, berita dilewati). Nama model Gemini bawaan `gemini-3.6-flash` (sama dengan backend lama) dan dapat diubah di menu Lainnya.
+
+## Kuota API
+- Satu analisis: 4 request Twelve Data (1 harga + 3 timeframe), 1 request Marketaux, 1 request Gemini bila lolos filter momentum.
+- Satu backtest: 1 request Twelve Data (1000 candle).
+- Periksa batas paket gratis masing-masing provider. Jika Twelve Data menolak karena batas per menit, tunggu sekitar satu menit.
+
+## Perubahan perilaku dibanding v4
+- Jeda berita kalender (Datasectors) dan notifikasi Telegram berjalan di backend lama dan tidak ikut di v5.
+- Backtest memakai logika yang sama dengan v4 (EMA50/EMA200 + RSI14, entry di open candle berikutnya, SL 1,5 ATR, TP 2R, SL didahulukan bila SL dan TP tersentuh pada candle yang sama, hasil dalam R).
+- Backtest bukan AI/Gemini, belum memasukkan komisi, swap, slippage, atau kualitas eksekusi broker.
 
 ## Keamanan
-Simpan API provider di Environment Variables backend, jangan commit file `.env` atau API key ke GitHub. `API_ACCESS_KEY` yang dimasukkan ke APK dapat diekstrak dari perangkat; ini hanya penghalang dasar, bukan autentikasi kuat. Untuk penggunaan publik, gunakan autentikasi pengguna/token server-side dan pembatasan request.
-
-## Backtest per instrumen (Update 4)
-
-Endpoint `POST /api/backtest` menerima JSON: `{"pair":"XAUUSD","interval":"15min","outputsize":1000,"spread":0.0}`. Pair yang didukung: XAUUSD, USDJPY, EURUSD, GBPUSD. Timeframe: `5min`, `15min`, `1h`.
-
-Strategi awal bersifat teknikal dan deterministik: EMA50/EMA200 + RSI14, entry pada open candle berikutnya, SL 1.5 ATR dan TP 2R. Jika SL dan TP tersentuh pada candle yang sama, hasil dihitung SL terlebih dahulu. Metrik disajikan dalam satuan R, bukan persentase modal. Hasil ini belum memasukkan komisi, swap, slippage variabel, dan detail eksekusi broker. Backtest ini bukan AI/Gemini backtest.
-
-Aplikasi: buka tab Backtest, pilih satu pair dan timeframe, lalu tekan Jalankan Backtest. Jalankan masing-masing instrumen secara terpisah.
+API key disimpan terenkripsi di perangkat dan dikirim hanya ke Twelve Data, Marketaux, dan Google Gemini melalui HTTPS. Jangan commit API key ke GitHub. Karena aplikasi memegang key langsung, siapa pun yang memiliki akses ke HP yang sudah di-root dapat membacanya; gunakan key dengan batas kuota dan cabut bila perlu.

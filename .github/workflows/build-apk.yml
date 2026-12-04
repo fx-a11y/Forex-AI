@@ -1,4 +1,3 @@
-
 name: Build Forex AI APK
 
 on:
@@ -30,9 +29,22 @@ jobs:
         working-directory: mobile
         run: flutter create --platforms=android --project-name forex_ai .
 
+      - name: Allow internet access in release build
+        working-directory: mobile
+        run: |
+          MANIFEST=android/app/src/main/AndroidManifest.xml
+          if ! grep -q 'android.permission.INTERNET' "$MANIFEST"; then
+            sed -i '0,/<application/s//<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' "$MANIFEST"
+          fi
+          grep -q 'android.permission.INTERNET' "$MANIFEST"
+
       - name: Install dependencies
         working-directory: mobile
         run: flutter pub get
+
+      - name: Generate launcher icon
+        working-directory: mobile
+        run: dart run flutter_launcher_icons
 
       - name: Build release APK
         working-directory: mobile

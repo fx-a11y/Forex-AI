@@ -269,10 +269,17 @@ class _HomePageState extends State<HomePage> {
               if (lastError != null) _InfoCard(title: 'ERROR', value: 'Gagal', subtitle: lastError!, valueSize: 15),
               _InfoCard(title: 'KEPUTUSAN', value: _value('decision'), subtitle: 'Confidence: ${_value('confidence')}%'),
               _InfoCard(title: 'HARGA TERBARU', value: _value('price'), subtitle: selectedPair),
-              _InfoCard(title: 'ENTRY ZONE', value: '${_value('entry_zone_low')} – ${_value('entry_zone_high')}', subtitle: 'Status: ${_value('zone_status')}'),
+              _InfoCard(title: 'ENTRY ZONE', value: '${_value('entry_zone_low')} – ${_value('entry_zone_high')}', subtitle: analysis?['zone_kind'] == null ? 'Status: ${_value('zone_status')}' : 'Zona ${_value('zone_kind')} · Status: ${_value('zone_status')} · Pasang limit di dalam zona'),
               _InfoCard(title: 'STOP LOSS', value: _value('stop_loss'), subtitle: 'Batas risiko'),
-              _InfoCard(title: 'TAKE PROFIT', value: 'TP1: ${_value('take_profit_1')}  |  TP2: ${_value('take_profit_2')}', subtitle: 'Risk/Reward: ${_value('risk_reward')}'),
+              _InfoCard(title: 'TAKE PROFIT', value: 'TP1: ${_value('take_profit_1')}  |  TP2: ${_value('take_profit_2')}', subtitle: analysis?['rr_tp1'] == null ? 'Risk/Reward: ${_value('risk_reward')}' : 'RR TP1: ${_value('rr_tp1')} · RR TP2: ${_value('rr_tp2')}'),
               _InfoCard(title: 'ALASAN AI', value: _value('reason'), subtitle: 'Hasil analisis Gemini'),
+              if (analysis != null)
+                _InfoCard(
+                  title: 'STRUKTUR & KONFLUENSI',
+                  value: 'Struktur 1H: ${_value('bias')}',
+                  subtitle: ((analysis!['plan_notes'] as List?) ?? const []).isEmpty ? 'Tidak ada rencana level untuk kondisi ini.' : ((analysis!['plan_notes'] as List).join('\n')),
+                  valueSize: 16,
+                ),
               ..._newsCards(),
             ] else if (tab == 2) ...[
               const Text('BACKTEST PER INSTRUMEN', style: TextStyle(color: accent, fontWeight: FontWeight.bold)),
@@ -348,7 +355,7 @@ class _HomePageState extends State<HomePage> {
               const SizedBox(height: 10),
               _InfoCard(title: 'STATUS PENGATURAN', value: settingsStatus, subtitle: 'Gemini, Twelve Data, dan Marketaux key disimpan menggunakan Android secure storage.'),
               const _InfoCard(title: 'MODE', value: 'Tanpa backend', subtitle: 'Analisis, berita, dan backtest berjalan langsung dari aplikasi. Tidak ada URL server atau Render yang perlu diatur.', valueSize: 16),
-              const _InfoCard(title: 'BATAS REQUEST', value: 'Perhatikan kuota API', subtitle: 'Satu analisis memakai 4 request Twelve Data dan 1 request Marketaux. Satu backtest memakai 1 request Twelve Data. Periksa batas paket masing-masing provider.', valueSize: 16),
+              const _InfoCard(title: 'BATAS REQUEST', value: 'Perhatikan kuota API', subtitle: 'Satu analisis memakai 4 request Twelve Data (hingga 300 candle per timeframe) dan 1 request Marketaux. Satu backtest memakai 1 request Twelve Data. Periksa batas paket masing-masing provider.', valueSize: 16),
               const _InfoCard(title: 'NOTIFIKASI', value: 'Telegram tidak aktif', subtitle: 'Notifikasi Telegram dijalankan oleh backend lama dan tidak termasuk di v5.', valueSize: 16),
             ],
             const SizedBox(height: 12),

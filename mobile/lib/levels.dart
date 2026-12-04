@@ -1,0 +1,330 @@
+import 'dart:math' as math;
+import 'indicators.dart';
+
+/// Mesin level gaya institusional (Smart Money Concepts):
+/// struktur pasar 1H, zona pullback (FVG / Order Block / EMA50) di area
+/// discount, SL di balik origin struktur, dan TP di bawah likuiditas.
+/// Semua angka dihitung di sini; Gemini hanya menilai kelayakan setup.
+///
+/// Logika ditulis untuk arah BUY. Arah SELL dihitung dengan membalik harga
+/// (mirror), lalu hasilnya dibalik kembali.
+
+class Swing {
+  final int i;
+  final double p;
+  const Swing(this.i, this.p);
+}
+
+List<Swing> swingHighs(List<Candle> c, int k) {
+  final out = <Swing>[];
+  for (var i = k; i < c.length - k; i++) {
+    var ok = true;
+    for (var j = 1; j <= k; j++) {
+      if (c[i].high <= c[i - j].high || c[i].high < c[i + j].high) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) out.add(Swing(i, c[i].high));
+  }
+  return out;
+}
+
+List<Swing> swingLows(List<Candle> c, int k) {
+  final out = <Swing>[];
+  for (var i = k; i < c.length - k; i++) {
+    var ok = true;
+    for (var j = 1; j <= k; j++) {
+      if (c[i].low >= c[i - j].low || c[i].low > c[i + j].low) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) out.add(Swing(i, c[i].low));
+  }
+  return out;
+}
+
+/// Struktur pasar: HH+HL = BULLISH, LH+LL = BEARISH, selain itu NEUTRAL.
+String structureBias(List<Candle> c, {int k = 3}) {
+  final h = swingHighs(c, k);
+  final l = swingLows(c, k);
+  if (h.length < 2 || l.length < 2) return 'NEUTRAL';
+  final hh = h.last.p > h[h.length - 2].p;
+  final hl = l.last.p > l[l.length - 2].p;
+  if (hh && hl) return 'BULLISH';
+  if (!hh && !hl) return 'BEARISH';
+  return 'NEUTRAL';
+}
+
+class TradePlan {
+  final String direction;
+  final double entryLow, entryHigh, stopLoss, tp1, tp2, rr1, rr2;
+  final String zoneKind;
+  final List<String> notes;
+  const TradePlan({
+    required this.direction,
+    required this.entryLow,
+    required this.entryHigh,
+    required this.stopLoss,
+    required this.tp1,
+    required this.tp2,
+    required this.rr1,
+    required this.rr2,
+    required this.zoneKind,
+    required this.notes,
+  });
+}
+
+class PlanOutcome {
+  final TradePlan? plan;
+  final String reason;
+  const PlanOutcome(this.plan, this.reason);
+}
+
+List<Candle> _mirror(List<Candle> c) =>
+    c.map((x) => Candle(x.time, -x.open, -x.low, -x.high, -x.close)).toList();
+
+/// [m15] dan [h1] urut dari lama ke terbaru. [price] harga terkini.
+PlanOutcome buildPlan(String direction, List<Candle> m15, List<Candle> h1, double price) {
+  if (direction == 'BUY') return _planLong(m15, h1, price);
+  final r = _planLong(_mirror(m15), _mirror(h1), -price);
+  final p = r.plan;
+  if (p == null) return r;
+  return PlanOutcome(
+    TradePlan(
+      direction: 'SELL',
+      entryLow: -p.entryHigh,
+      entryHigh: -p.entryLow,
+      stopLoss: -p.stopLoss,
+      tp1: -p.tp1,
+      tp2: -p.tp2,
+      rr1: p.rr1,
+      rr2: p.rr2,
+      zoneKind: p.zoneKind,
+      notes: p.notes,
+    ),
+    '',
+  );
+}
+
+class _Zone {
+  double lo, hi;
+  final double originLo;
+  final int idx;
+  final String kind;
+  int score = 0;
+  _Zone(this.lo, this.hi, this.originLo, this.idx, this.kind);
+}
+
+List<_Zone> _demandZones(List<Candle> c, List<double> atr) {
+  final zones = <_Zone>[];
+  final start = math.max(2, c.length - 150);
+
+  // Bullish Fair Value Gap yang belum terisi penuh.
+  for (var i = start; i < c.length - 1; i++) {
+    final a = c[i - 1];
+    final b = c[i];
+    final d = c[i + 1];
+    if (atr[i].isNaN) continue;
+    if (d.low > a.high && b.close > b.open && (d.low - a.high) >= 0.1 * atr[i]) {
+      var filled = false;
+      for (var j = i + 2; j < c.length; j++) {
+        if (c[j].low <= a.high) {
+          filled = true;
+          break;
+        }
+      }
+      if (!filled) zones.add(_Zone(a.high, d.low, a.low, i, 'FVG'));
+    }
+  }
+
+  // Bullish Order Block: candle turun terakhir sebelum displacement yang menembus high terdekat.
+  for (var j = start; j < c.length; j++) {
+    if (atr[j].isNaN) continue;
+    final x = c[j];
+    if (x.close - x.open < 1.2 * atr[j]) continue;
+    var hh = double.negativeInfinity;
+    for (var k = math.max(0, j - 10); k < j; k++) {
+      if (c[k].high > hh) hh = c[k].high;
+    }
+    if (x.close <= hh) continue;
+    for (var k = j - 1; k >= math.max(0, j - 5); k--) {
+      if (c[k].close < c[k].open) {
+        var broken = false;
+        for (var m = j + 1; m < c.length; m++) {
+          if (c[m].close < c[k].low) {
+            broken = true;
+            break;
+          }
+        }
+        if (!broken) zones.add(_Zone(c[k].low, c[k].high, c[k].low, k, 'OB'));
+        break;
+      }
+    }
+  }
+  return zones;
+}
+
+double? _prevDayHigh(List<Candle> c) {
+  if (c.isEmpty || c.last.time.length < 10) return null;
+  final today = c.last.time.substring(0, 10);
+  String? prev;
+  for (var i = c.length - 1; i >= 0; i--) {
+    if (c[i].time.length >= 10 && c[i].time.substring(0, 10) != today) {
+      prev = c[i].time.substring(0, 10);
+      break;
+    }
+  }
+  if (prev == null) return null;
+  double? hi;
+  for (final x in c) {
+    if (x.time.startsWith(prev)) hi = hi == null ? x.high : math.max(hi, x.high);
+  }
+  return hi;
+}
+
+PlanOutcome _planLong(List<Candle> m15, List<Candle> h1, double price) {
+  if (m15.length < 60 || h1.length < 60) {
+    return const PlanOutcome(null, 'data candle belum cukup untuk membangun zona.');
+  }
+  final atrArr = atrSeries(m15);
+  var atr = double.nan;
+  for (var i = atrArr.length - 1; i >= 0; i--) {
+    if (!atrArr[i].isNaN) {
+      atr = atrArr[i];
+      break;
+    }
+  }
+  if (atr.isNaN || atr <= 0) {
+    return const PlanOutcome(null, 'ATR 15M tidak dapat dihitung.');
+  }
+
+  // Dealing range 1H: di atas ekuilibrium = premium, di bawah = discount.
+  final h1High = swingHighs(h1, 3);
+  final h1Low = swingLows(h1, 3);
+  var eqLevel = double.infinity;
+  if (h1High.length >= 2 && h1Low.length >= 2) {
+    final hi = math.max(h1High.last.p, h1High[h1High.length - 2].p);
+    final lo = math.min(h1Low.last.p, h1Low[h1Low.length - 2].p);
+    eqLevel = (hi + lo) / 2;
+  }
+
+  final zones = _demandZones(m15, atrArr);
+  final e50 = ema(m15.map((x) => x.close).toList(), 50).last;
+  if (e50 < price) {
+    zones.add(_Zone(e50 - 0.25 * atr, e50 + 0.25 * atr, e50 - 0.25 * atr, m15.length - 1, 'EMA50'));
+  }
+
+  final cands = zones
+      .where((z) => z.lo < price && price - z.hi <= 4 * atr && z.lo < eqLevel)
+      .toList();
+  if (cands.isEmpty) {
+    return const PlanOutcome(
+        null, 'belum ada zona pullback valid (FVG / Order Block / EMA50) di area discount dalam jangkauan harga.');
+  }
+  for (final z in cands) {
+    var s = 0;
+    if (z.kind == 'OB') s += 1;
+    if (z.kind == 'FVG') s += 1;
+    if (z.hi <= eqLevel) {
+      s += 2;
+    } else {
+      s += 1;
+    }
+    for (final o in cands) {
+      if (!identical(o, z) && o.kind != z.kind && o.lo <= z.hi && o.hi >= z.lo) s += 2;
+    }
+    z.score = s;
+  }
+  cands.sort((a, b) {
+    final c = b.score.compareTo(a.score);
+    return c != 0 ? c : (price - a.hi).abs().compareTo((price - b.hi).abs());
+  });
+
+  // Target likuiditas: swing high 15M, swing high 1H, previous day high.
+  final tg = <double>[];
+  final recent = m15.sublist(math.max(0, m15.length - 200));
+  for (final s in swingHighs(recent, 2)) {
+    tg.add(s.p);
+  }
+  for (final s in h1High) {
+    tg.add(s.p);
+  }
+  final pdh = _prevDayHigh(h1);
+  if (pdh != null) tg.add(pdh);
+  tg.sort();
+
+  var lastReason = 'setup tidak memenuhi syarat risk/reward.';
+  for (final z in cands.take(4)) {
+    var lo = z.lo;
+    final hi = z.hi;
+    if (hi - lo > atr) lo = hi - atr;
+    final mid = (lo + hi) / 2;
+    var sl = z.originLo - 0.3 * atr;
+    if (mid - sl < 0.8 * atr) sl = mid - 0.8 * atr;
+    final risk = mid - sl;
+    if (risk > 3.5 * atr) {
+      lastReason = 'stop loss di balik struktur terlalu jauh (lebih dari 3,5 ATR).';
+      continue;
+    }
+
+    final levels = <double>[];
+    for (final t in tg) {
+      if (t > hi + 0.5 * atr && (levels.isEmpty || t - levels.last > 0.15 * atr)) levels.add(t);
+    }
+    double? tp1;
+    double? tp2;
+    var tp1Fallback = false;
+    for (final t in levels) {
+      final tp = t - 0.1 * atr;
+      final rr = (tp - mid) / risk;
+      if (tp1 == null) {
+        if (rr < 1.5) continue;
+        if (rr <= 5) {
+          tp1 = tp;
+        } else {
+          tp1 = mid + 2 * risk;
+          tp1Fallback = true;
+        }
+      } else if (rr >= 2.5 && rr <= 8 && tp > tp1) {
+        tp2 = tp;
+        break;
+      }
+    }
+    if (tp1 == null) {
+      if (levels.isEmpty) {
+        tp1 = mid + 2 * risk;
+        tp1Fallback = true;
+      } else {
+        lastReason = 'likuiditas terdekat di atas zona terlalu dekat (RR kurang dari 1,5); tidak layak membeli ke arah hambatan.';
+        continue;
+      }
+    }
+    var tp2v = tp2 ?? (mid + 3 * risk);
+    if (tp2v <= tp1) tp2v = tp1 + risk;
+
+    final inDiscount = z.hi <= eqLevel ? 'di area discount' : 'di sekitar ekuilibrium';
+    final conf = cands.where((o) => !identical(o, z) && o.kind != z.kind && o.lo <= z.hi && o.hi >= z.lo).length;
+    return PlanOutcome(
+      TradePlan(
+        direction: 'BUY',
+        entryLow: lo,
+        entryHigh: hi,
+        stopLoss: sl,
+        tp1: tp1,
+        tp2: tp2v,
+        rr1: (tp1 - mid) / risk,
+        rr2: (tp2v - mid) / risk,
+        zoneKind: z.kind,
+        notes: [
+          'Zona ${z.kind} $inDiscount${conf > 0 ? ' dengan konfluensi $conf zona lain' : ''}.',
+          'SL di balik origin struktur + buffer 0,3 ATR (risiko ${(risk / atr).toStringAsFixed(1)} ATR 15M).',
+          '${tp1Fallback ? 'TP1 berbasis 2R (tidak ada likuiditas dekat)' : 'TP1 tepat sebelum likuiditas terdekat'}; ${tp2 != null ? 'TP2 di likuiditas berikutnya' : 'TP2 berbasis 3R'}.',
+        ],
+      ),
+      '',
+    );
+  }
+  return PlanOutcome(null, lastReason);
+}

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'api_clients.dart';
 import 'indicators.dart';
+import 'levels.dart';
 
 const supportedPairs = <String>['XAUUSD', 'USDJPY', 'EURUSD', 'GBPUSD'];
 
@@ -17,6 +18,13 @@ String entryZoneStatus(String decision, double price, double low, double high) {
   if (decision == 'BUY') return price < low ? 'MISSED' : 'WAITING';
   return price > high ? 'MISSED' : 'WAITING';
 }
+
+int _priceDigits(String pair) => pair == 'XAUUSD' ? 2 : (pair == 'USDJPY' ? 3 : 5);
+
+double _px(String pair, double v) => double.parse(v.toStringAsFixed(_priceDigits(pair)));
+
+String? _decideDirection(List<Candle> h1, Map<String, Map<String, dynamic>> ind) =>
+    decideDirection(structureBias(h1), ind['1h']?['trend'], ind['15min']?['trend']);
 
 class AnalysisService {
   final TwelveDataClient twelve;
@@ -59,10 +67,13 @@ class AnalysisService {
     };
 
     final indicators = <String, Map<String, dynamic>>{};
+    final candlesByTf = <String, List<Candle>>{};
+    const sizes = {'5min': 200, '15min': 300, '1h': 300};
     String? firstError;
     for (final tf in const ['5min', '15min', '1h']) {
       try {
-        final candles = await twelve.series(symbol, tf, 100);
+        final candles = await twelve.series(symbol, tf, sizes[tf]!);
+        candlesByTf[tf] = candles;
         indicators[tf] = calculateIndicators(candles);
       } catch (e) {
         indicators[tf] = {'error': e.toString()};
@@ -86,66 +97,82 @@ class AnalysisService {
       return _noTrade(pair, price, 'Tidak ada momentum/setup yang cukup kuat.', newsExtra);
     }
 
-    final prompt = _buildPrompt(pair, price, indicators, news);
+    final h1 = candlesByTf['1h']!;
+    final m15 = candlesByTf['15min']!;
+    final structure = structureBias(h1);
+    final direction = _decideDirection(h1, indicators);
+    final ctx = <String, dynamic>{...newsExtra, 'bias': structure};
+    if (direction == null) {
+      return _noTrade(pair, price, 'Struktur 1H belum jelas atau bertentangan dengan EMA 15M/1H. Tunggu arah yang lebih bersih.', ctx);
+    }
+
+    final outcome = buildPlan(direction, m15, h1, price);
+    final plan = outcome.plan;
+    if (plan == null) {
+      return _noTrade(pair, price, 'Bias $direction (struktur 1H $structure), tetapi ${outcome.reason}', ctx);
+    }
+
+    final prompt = _buildPrompt(pair, price, indicators, news, plan, structure);
     Map<String, dynamic> ai;
     try {
       ai = await gemini.generateJson(prompt);
     } catch (e) {
-      return _noTrade(pair, price, 'Gemini error: $e', newsExtra);
+      return _noTrade(pair, price, 'Gemini error: $e', ctx);
     }
-    return {..._validate(pair, price, ai), ...newsExtra};
+    return {..._finalize(pair, price, plan, ai), ...ctx};
   }
 
-  Map<String, dynamic> _validate(String pair, double price, Map<String, dynamic> ai) {
+  /// Level selalu berasal dari mesin hitung; Gemini hanya menyetujui atau menolak setup.
+  Map<String, dynamic> _finalize(String pair, double price, TradePlan plan, Map<String, dynamic> ai) {
     var decision = '${ai['decision'] ?? 'NO TRADE'}'.toUpperCase().trim();
-    if (decision != 'BUY' && decision != 'SELL' && decision != 'NO TRADE') decision = 'NO TRADE';
-
     var reason = '${ai['reason'] ?? 'Tidak ada alasan dari Gemini.'}';
     var conf = _num(ai['confidence']).clamp(0.0, 100.0).toDouble();
-    var low = _num(ai['entry_zone_low']);
-    var high = _num(ai['entry_zone_high']);
-    var sl = _num(ai['stop_loss']);
-    var tp1 = _num(ai['take_profit_1']);
-    var tp2 = _num(ai['take_profit_2']);
-    var rr = _num(ai['risk_reward']);
 
-    bool ok;
-    if (decision == 'BUY') {
-      ok = low > 0 && high > low && sl > 0 && sl < low && tp1 > high && tp2 > tp1 && rr > 0;
-    } else if (decision == 'SELL') {
-      ok = low > 0 && high > low && sl > high && tp1 < low && tp1 > 0 && tp2 < tp1 && tp2 > 0 && rr > 0;
-    } else {
-      ok = false;
-    }
-
-    if (decision != 'NO TRADE' && !ok) {
-      reason = 'Sinyal $decision tidak memiliki Entry, Stop Loss, Take Profit atau Risk/Reward yang valid.';
+    if (decision != plan.direction) {
+      if (decision == 'BUY' || decision == 'SELL') {
+        reason = 'Gemini mengusulkan arah berlawanan dengan struktur pasar, setup dibatalkan. $reason';
+      }
       decision = 'NO TRADE';
-      conf = 0;
     }
     if (decision == 'NO TRADE') {
-      low = 0.0;
-      high = 0.0;
-      sl = 0.0;
-      tp1 = 0.0;
-      tp2 = 0.0;
-      rr = 0.0;
+      return {
+        'status': 'success',
+        'pair': pair,
+        'decision': 'NO TRADE',
+        'confidence': conf == conf.roundToDouble() ? conf.toInt() : conf,
+        'entry_zone_low': 0,
+        'entry_zone_high': 0,
+        'stop_loss': 0,
+        'take_profit_1': 0,
+        'take_profit_2': 0,
+        'risk_reward': 0,
+        'reason': reason,
+        'price': price,
+        'zone_status': 'NO TRADE',
+        'plan_notes': plan.notes,
+      };
     }
 
+    final lo = _px(pair, plan.entryLow);
+    final hi = _px(pair, plan.entryHigh);
     return {
       'status': 'success',
       'pair': pair,
       'decision': decision,
       'confidence': conf == conf.roundToDouble() ? conf.toInt() : conf,
-      'entry_zone_low': low,
-      'entry_zone_high': high,
-      'stop_loss': sl,
-      'take_profit_1': tp1,
-      'take_profit_2': tp2,
-      'risk_reward': rr,
+      'entry_zone_low': lo,
+      'entry_zone_high': hi,
+      'stop_loss': _px(pair, plan.stopLoss),
+      'take_profit_1': _px(pair, plan.tp1),
+      'take_profit_2': _px(pair, plan.tp2),
+      'risk_reward': double.parse(plan.rr2.toStringAsFixed(2)),
+      'rr_tp1': double.parse(plan.rr1.toStringAsFixed(2)),
+      'rr_tp2': double.parse(plan.rr2.toStringAsFixed(2)),
+      'zone_kind': plan.zoneKind,
       'reason': reason,
       'price': price,
-      'zone_status': entryZoneStatus(decision, price, low, high),
+      'zone_status': entryZoneStatus(decision, price, lo, hi),
+      'plan_notes': plan.notes,
     };
   }
 
@@ -154,14 +181,28 @@ class AnalysisService {
     double price,
     Map<String, Map<String, dynamic>> ind,
     List<NewsItem> news,
+    TradePlan plan,
+    String structure,
   ) {
     final data = jsonEncode({
-      'signal': {'source': 'FOREX_AI_MOBILE', 'symbol': pair},
+      'symbol': pair,
+      'structure_1h': structure,
       'timeframes': {
         '5M': ind['5min'] ?? {},
         '15M': ind['15min'] ?? {},
         '1H': ind['1h'] ?? {},
       },
+    });
+    final engine = jsonEncode({
+      'direction': plan.direction,
+      'zone_type': plan.zoneKind,
+      'entry_zone': [_px(pair, plan.entryLow), _px(pair, plan.entryHigh)],
+      'stop_loss': _px(pair, plan.stopLoss),
+      'take_profit_1': _px(pair, plan.tp1),
+      'take_profit_2': _px(pair, plan.tp2),
+      'rr_tp1': double.parse(plan.rr1.toStringAsFixed(2)),
+      'rr_tp2': double.parse(plan.rr2.toStringAsFixed(2)),
+      'notes': plan.notes,
     });
     final newsText = news.isEmpty
         ? 'Tidak ada berita tersedia.'
@@ -171,152 +212,42 @@ class AnalysisService {
             .join('\n');
 
     return '''
-Kamu adalah AI trading analyst profesional untuk Forex.
+Kamu adalah analis forex institusional (Smart Money Concepts dan manajemen risiko ketat).
 
-PAIR:
-$pair
+PAIR: $pair
+HARGA SAAT INI: $price
 
-HARGA SAAT INI:
-$price
-
-DATA MARKET:
+DATA INDIKATOR:
 $data
 
-BERITA TERBARU (konteks tambahan, bukan alasan tunggal):
+RENCANA TRADE DARI ENGINE KUANTITATIF (sudah dihitung dari struktur pasar, FVG/Order Block, likuiditas, dan premium/discount):
+$engine
+
+BERITA TERBARU (konteks risiko tambahan):
 $newsText
 
-HIRARKI TIMEFRAME:
-1H = trend utama
-15M = setup
-5M = entry dan momentum
+TUGASMU:
+Menilai apakah setup dari engine layak diambil sekarang. JANGAN membuat, mengubah, atau mengusulkan angka entry, stop loss, atau take profit; semua level sudah final.
 
-================================
-ATURAN ANALISA
-================================
+Setujui arah ${plan.direction} hanya jika:
+- bias 1H dan struktur mendukung arah tersebut
+- 15M dan 5M tidak menunjukkan pembalikan yang jelas melawan arah
+- MACD dan RSI tidak bertentangan secara kuat
+- tidak ada risiko berita yang jelas melawan setup
+Jika ragu atau ada konflik besar, jawab NO TRADE.
 
-BUY jika:
-- Bias 1H mendukung bullish
-- 15M memberikan setup bullish atau mulai reversal
-- 5M memberikan momentum/konfirmasi
-- MACD dan RSI mendukung
-- Risk/reward masuk akal
+CONFIDENCE (0 sampai 100) mencerminkan konfluensi: struktur, zona, momentum, dan RR. Selalu berupa angka.
 
-SELL jika:
-- Bias 1H mendukung bearish
-- 15M memberikan setup bearish atau mulai reversal
-- 5M memberikan momentum/konfirmasi
-- MACD dan RSI mendukung
-- Risk/reward masuk akal
-
-Tidak wajib 1H, 15M dan 5M semuanya sama arah.
-
-Jika timeframe berbeda arah:
-- gunakan 1H sebagai bias utama
-- 15M sebagai setup
-- 5M sebagai trigger
-- jangan langsung NO TRADE hanya karena satu timeframe berlawanan.
-
-Gunakan berita hanya untuk menilai risiko tambahan. Keputusan utama tetap berdasarkan data teknikal.
-
-================================
-ENTRY ZONE
-================================
-
-Jangan selalu memberikan entry tepat pada harga saat ini.
-
-Jika kondisi BUY tetapi harga saat ini sudah terlalu jauh
-dari area entry yang ideal, berikan ENTRY ZONE untuk pullback.
-
-ENTRY ZONE harus terdiri dari:
-
-entry_zone_low
-entry_zone_high
-
-Untuk BUY:
-- Entry zone berada di bawah atau dekat harga saat ini.
-- Entry zone harus berada pada area teknikal yang masuk akal.
-- Jangan membuat entry zone terlalu jauh tanpa alasan teknikal.
-
-Untuk SELL:
-- Entry zone berada di atas atau dekat harga saat ini.
-- Entry zone harus berada pada area teknikal yang masuk akal.
-
-Jika harga saat ini sudah berada di area entry yang ideal,
-entry zone boleh berada dekat harga saat ini.
-
-Jangan menggunakan angka entry secara sembarangan.
-Gunakan support, resistance, momentum, trend dan data market.
-
-================================
-SIGNAL STATUS
-================================
-
-Decision BUY atau SELL berarti setup tersedia,
-BUKAN berarti langsung entry.
-
-================================
-CONFIDENCE
-================================
-
-Berikan confidence 0 sampai 100.
-
-Confidence harus selalu berupa angka.
-
-Confidence menunjukkan tingkat keyakinan terhadap keputusan.
-
-Jangan selalu memberikan confidence 0.
-
-================================
-FORMAT OUTPUT
-================================
-
-Jawab HANYA JSON VALID.
-
-Jangan gunakan markdown.
-
-Jangan gunakan ```json.
-
-Format:
+FORMAT OUTPUT:
+Jawab HANYA JSON valid tanpa markdown dan tanpa ```json.
 
 {
-    "decision": "BUY",
-    "confidence": 80,
-    "entry_zone_low": 4550.00,
-    "entry_zone_high": 4555.00,
-    "stop_loss": 4542.00,
-    "take_profit_1": 4570.00,
-    "take_profit_2": 4585.00,
-    "risk_reward": 2.0,
-    "reason": "Trend dan momentum bullish..."
-}
-{
-    "decision": "SELL",
-    "confidence": 80,
-    "entry_zone_low": 4565.00,
-    "entry_zone_high": 4570.00,
-    "stop_loss": 4578.00,
-    "take_profit_1": 4555.00,
-    "take_profit_2": 4540.00,
-    "risk_reward": 2.0,
-    "reason": "..."
-}
-{
-    "decision": "NO TRADE",
-    "confidence": 0,
-    "entry_zone_low": 0,
-    "entry_zone_high": 0,
-    "stop_loss": 0,
-    "take_profit_1": 0,
-    "take_profit_2": 0,
-    "risk_reward": 0,
-    "reason": "Kondisi market belum memenuhi syarat entry."
+    "decision": "${plan.direction}",
+    "confidence": 75,
+    "reason": "Penjelasan singkat dalam Bahasa Indonesia tentang konfluensi dan risiko."
 }
 
-Decision hanya boleh:
-
-BUY
-SELL
-NO TRADE
+decision hanya boleh: ${plan.direction} atau NO TRADE.
 ''';
   }
 }

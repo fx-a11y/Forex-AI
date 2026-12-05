@@ -19,8 +19,10 @@ Future<http.Response> _send(
     return await call().timeout(Duration(seconds: seconds));
   } on TimeoutException {
     throw ApiException('$name tidak merespons (timeout).');
-  } catch (_) {
-    throw ApiException('Tidak dapat terhubung ke $name. Periksa koneksi internet.');
+  } catch (e) {
+    var detail = '$e'.replaceAll(RegExp(r'\s+'), ' ');
+    if (detail.length > 160) detail = detail.substring(0, 160);
+    throw ApiException('Tidak dapat terhubung ke $name. Periksa koneksi internet. [$detail]');
   }
 }
 
@@ -81,6 +83,7 @@ class TwelveDataClient {
       'symbol': symbol,
       'interval': interval,
       'outputsize': '$size',
+      'timezone': 'UTC',
     });
     final values = m['values'];
     if (values is! List || values.isEmpty) {

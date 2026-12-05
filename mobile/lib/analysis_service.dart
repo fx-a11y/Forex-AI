@@ -208,7 +208,7 @@ class AnalysisService {
         ? 'Tidak ada berita tersedia.'
         : news
             .map((n) =>
-                '- ${n.title} (${n.source}${n.sentiment == null ? '' : ', sentimen ${n.sentiment!.toStringAsFixed(2)}'})')
+                '- ${n.title} (${n.source}, ${n.publishedAt} UTC${n.sentiment == null ? '' : ', sentimen ${n.sentiment!.toStringAsFixed(2)}'})')
             .join('\n');
 
     return '''
@@ -223,7 +223,7 @@ $data
 RENCANA TRADE DARI ENGINE KUANTITATIF (sudah dihitung dari struktur pasar, FVG/Order Block, likuiditas, dan premium/discount):
 $engine
 
-BERITA TERBARU (konteks risiko tambahan):
+BERITA 72 JAM TERAKHIR (konteks risiko tambahan; abaikan jika tidak relevan langsung dengan pair ini):
 $newsText
 
 TUGASMU:

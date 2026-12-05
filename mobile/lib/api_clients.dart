@@ -220,8 +220,13 @@ class MarketauxClient {
     if (apiKey.isEmpty) {
       throw ApiException('Marketaux API Key belum diisi; berita dilewati.');
     }
+    final since = DateTime.now().toUtc().subtract(const Duration(hours: 72));
+    String two(int v) => v.toString().padLeft(2, '0');
+    final publishedAfter =
+        '${since.year}-${two(since.month)}-${two(since.day)}T${two(since.hour)}:${two(since.minute)}:00';
     final uri = Uri.https('api.marketaux.com', '/v1/news/all', {
       'api_token': apiKey,
+      'published_after': publishedAfter,
       'symbols': 'USD,XAU,EUR,GBP,JPY',
       'language': 'en',
       'limit': '5',

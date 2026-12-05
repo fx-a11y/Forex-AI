@@ -1,4 +1,3 @@
-import 'dart:isolate';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -177,8 +176,7 @@ class _HomePageState extends State<HomePage> {
       final Map<String, dynamic> result;
       if (backtestMethod == 'engine') {
         final candles = await client.series(toSymbol(backtestPair), '15min', 5000);
-        final pair = backtestPair;
-        result = await Isolate.run(() => runEngineBacktest(pair, candles));
+        result = await runEngineBacktestIsolated(backtestPair, candles);
       } else {
         final candles = await client.series(toSymbol(backtestPair), backtestInterval, 1000);
         result = runTechnicalBacktest(backtestPair, backtestInterval, candles);

@@ -1,3 +1,4 @@
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'api_clients.dart' show ApiException;
 import 'indicators.dart';
@@ -220,4 +221,10 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     'disclaimer':
         'Backtest teknikal historis atas mesin level institusional, tanpa Gemini dan tanpa filter momentum 5M. Biaya diasumsikan ${costR.toStringAsFixed(2)} R per transaksi; belum memasukkan swap dan slippage variabel.',
   };
+}
+
+/// Menjalankan backtest di isolate terpisah. Fungsi top-level ini sengaja hanya
+/// menangkap [pair] dan [candles] agar tidak ikut mengirim objek UI ke isolate.
+Future<Map<String, dynamic>> runEngineBacktestIsolated(String pair, List<Candle> candles) {
+  return Isolate.run(() => runEngineBacktest(pair, candles));
 }

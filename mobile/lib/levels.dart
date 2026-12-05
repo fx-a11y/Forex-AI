@@ -211,16 +211,27 @@ PlanOutcome _planLong(List<Candle> m15, List<Candle> h1, double price) {
     return const PlanOutcome(null, 'data candle belum cukup untuk membangun zona.');
   }
   final atrArr = atrSeries(m15);
-  var atr = double.nan;
+  var atrNow = double.nan;
   for (var i = atrArr.length - 1; i >= 0; i--) {
     if (!atrArr[i].isNaN) {
-      atr = atrArr[i];
+      atrNow = atrArr[i];
       break;
     }
   }
-  if (atr.isNaN || atr <= 0) {
+  if (atrNow.isNaN || atrNow <= 0) {
     return const PlanOutcome(null, 'ATR 15M tidak dapat dihitung.');
   }
+  // ATR acuan: yang terbesar antara ATR terkini dan rata-rata 100 candle terakhir,
+  // agar ukuran zona/SL tidak menyesatkan saat pasar sedang sepi.
+  var atrSum = 0.0;
+  var atrCnt = 0;
+  for (var i = math.max(0, atrArr.length - 100); i < atrArr.length; i++) {
+    if (!atrArr[i].isNaN) {
+      atrSum += atrArr[i];
+      atrCnt++;
+    }
+  }
+  final atr = atrCnt > 0 ? math.max(atrNow, atrSum / atrCnt) : atrNow;
 
   // Dealing range 1H: di atas ekuilibrium = premium, di bawah = discount.
   final h1High = swingHighs(h1, 3);
@@ -288,9 +299,16 @@ PlanOutcome _planLong(List<Candle> m15, List<Candle> h1, double price) {
     final mid = (lo + hi) / 2;
     var sl = z.originLo - 0.3 * atr;
     if (mid - sl < 0.8 * atr) sl = mid - 0.8 * atr;
-    final risk = mid - sl;
-    if (risk > 3.5 * atr) {
-      lastReason = 'stop loss di balik struktur terlalu jauh (lebih dari 3,5 ATR).';
+    var risk = mid - sl;
+    var slNote = 'SL di balik origin struktur + buffer 0,3 ATR';
+    if (risk > 5 * atr) {
+      // Origin terlalu jauh: pakai SL tepat di bawah zona.
+      sl = math.min(lo - 0.5 * atr, mid - 0.8 * atr);
+      risk = mid - sl;
+      slNote = 'SL di bawah zona (origin struktur terlalu jauh)';
+    }
+    if (risk > 5 * atr) {
+      lastReason = 'stop loss terlalu jauh (lebih dari 5 ATR); setup tidak efisien.';
       continue;
     }
 
@@ -349,7 +367,7 @@ PlanOutcome _planLong(List<Candle> m15, List<Candle> h1, double price) {
         discount: isDiscount,
         notes: [
           'Zona ${z.kind} $place${conf > 0 ? ' dengan konfluensi $conf zona lain' : ''}; berjarak ${dist.toStringAsFixed(1)} ATR 15M dari harga, pasang limit order.',
-          'SL di balik origin struktur + buffer 0,3 ATR (risiko ${(risk / atr).toStringAsFixed(1)} ATR 15M).',
+          '$slNote (risiko ${(risk / atr).toStringAsFixed(1)} ATR 15M).',
           '${tp1Fallback ? 'TP1 berbasis 2R (tidak ada likuiditas dekat)' : 'TP1 tepat sebelum likuiditas terdekat'}; ${tp2 != null ? 'TP2 di likuiditas berikutnya' : 'TP2 berbasis 3R'}.',
         ],
       ),

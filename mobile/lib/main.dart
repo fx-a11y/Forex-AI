@@ -286,7 +286,7 @@ class _HomePageState extends State<HomePage> {
               _InfoCard(title: 'ENTRY ZONE', value: '${_value('entry_zone_low')} – ${_value('entry_zone_high')}', subtitle: analysis?['zone_kind'] == null ? 'Status: ${_value('zone_status')}' : 'Zona ${_value('zone_kind')} · Status: ${_value('zone_status')} · Pasang limit di dalam zona'),
               _InfoCard(title: 'STOP LOSS', value: _value('stop_loss'), subtitle: 'Batas risiko'),
               _InfoCard(title: 'TAKE PROFIT', value: 'TP1: ${_value('take_profit_1')}  |  TP2: ${_value('take_profit_2')}', subtitle: analysis?['rr_tp1'] == null ? 'Risk/Reward: ${_value('risk_reward')}' : 'RR TP1: ${_value('rr_tp1')} · RR TP2: ${_value('rr_tp2')}'),
-              _InfoCard(title: 'ALASAN AI', value: _value('reason'), subtitle: 'Hasil analisis Gemini'),
+              _InfoCard(title: 'ALASAN AI', value: _value('reason'), subtitle: 'Penilaian mesin level dan Gemini'),
               if (analysis != null)
                 _InfoCard(
                   title: 'STRUKTUR & KONFLUENSI',

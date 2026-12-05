@@ -1,9 +1,11 @@
+import 'dart:isolate';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'analysis_service.dart';
 import 'api_clients.dart';
 import 'backtest.dart';
+import 'engine_backtest.dart';
 
 void main() => runApp(const ForexAiApp());
 
@@ -48,6 +50,7 @@ class _HomePageState extends State<HomePage> {
   Map<String, dynamic>? backtest;
   String backtestInterval = '15min';
   String backtestPair = 'XAUUSD';
+  String backtestMethod = 'engine';
 
   // Nilai tersimpan (dipakai saat memanggil API).
   String geminiKey = '', twelveKey = '', marketauxKey = '';
@@ -167,8 +170,16 @@ class _HomePageState extends State<HomePage> {
       lastError = null;
     });
     try {
-      final candles = await TwelveDataClient(twelveKey).series(toSymbol(backtestPair), backtestInterval, 1000);
-      final result = runTechnicalBacktest(backtestPair, backtestInterval, candles);
+      final client = TwelveDataClient(twelveKey);
+      final Map<String, dynamic> result;
+      if (backtestMethod == 'engine') {
+        final candles = await client.series(toSymbol(backtestPair), '15min', 5000);
+        final pair = backtestPair;
+        result = await Isolate.run(() => runEngineBacktest(pair, candles));
+      } else {
+        final candles = await client.series(toSymbol(backtestPair), backtestInterval, 1000);
+        result = runTechnicalBacktest(backtestPair, backtestInterval, candles);
+      }
       if (mounted) setState(() => backtest = result);
     } catch (e) {
       _fail('Backtest gagal: $e');
@@ -292,6 +303,17 @@ class _HomePageState extends State<HomePage> {
               ),
               const SizedBox(height: 10),
               DropdownButtonFormField<String>(
+                value: backtestMethod,
+                decoration: const InputDecoration(labelText: 'Metode'),
+                items: const [
+                  DropdownMenuItem(value: 'engine', child: Text('Mesin institusional (sama dengan analisis)')),
+                  DropdownMenuItem(value: 'ema', child: Text('EMA/RSI lama')),
+                ],
+                onChanged: loading ? null : (v) { if (v != null) setState(() { backtestMethod = v; backtest = null; lastError = null; }); },
+              ),
+              if (backtestMethod == 'ema') ...[
+                const SizedBox(height: 10),
+              DropdownButtonFormField<String>(
                 value: backtestInterval,
                 decoration: const InputDecoration(labelText: 'Timeframe'),
                 items: const [
@@ -301,6 +323,7 @@ class _HomePageState extends State<HomePage> {
                 ],
                 onChanged: loading ? null : (v) { if (v != null) setState(() { backtestInterval = v; backtest = null; lastError = null; }); },
               ),
+              ],
               const SizedBox(height: 12),
               SizedBox(
                 width: double.infinity,
@@ -318,6 +341,13 @@ class _HomePageState extends State<HomePage> {
                 _InfoCard(title: 'WIN RATE', value: '${backtest!['win_rate']}%', subtitle: 'Menang: ${backtest!['wins']} · Kalah: ${backtest!['losses']}'),
                 _InfoCard(title: 'PROFIT FACTOR', value: '${backtest!['profit_factor'] ?? '—'}', subtitle: 'Net hasil: ${backtest!['net_profit_r']} R'),
                 _InfoCard(title: 'MAX DRAWDOWN', value: '${backtest!['max_drawdown_r']} R', subtitle: 'Asumsi spread: ${backtest!['spread_cost_assumption']}'),
+                if (backtest!['session'] is Map)
+                  _InfoCard(
+                    title: 'SESI LONDON/NY (07–20 UTC)',
+                    value: 'Win rate ${(backtest!['session'] as Map)['win_rate']}% · PF ${(backtest!['session'] as Map)['profit_factor'] ?? '—'}',
+                    subtitle: '${(backtest!['session'] as Map)['total']} transaksi · Net ${(backtest!['session'] as Map)['net_r']} R · Max DD ${(backtest!['session'] as Map)['max_dd']} R',
+                    valueSize: 16,
+                  ),
                 _InfoCard(title: 'CATATAN', value: 'Backtest teknikal', subtitle: '${backtest!['disclaimer']}', valueSize: 15),
                 const Text('TRANSAKSI TERAKHIR', style: TextStyle(color: accent, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 8),
@@ -327,7 +357,7 @@ class _HomePageState extends State<HomePage> {
                       subtitle: 'Entry ${t['entry']} → Exit ${t['exit']}',
                     ))),
               ] else ...[
-                const _InfoCard(title: 'METODE', value: 'EMA50 / EMA200 + RSI14', subtitle: 'Entry candle berikutnya · SL 1,5 ATR · TP 2R'),
+                _InfoCard(title: 'METODE', value: backtestMethod == 'engine' ? 'Mesin institusional' : 'EMA50 / EMA200 + RSI14', subtitle: backtestMethod == 'engine' ? 'Struktur 1H · FVG/OB · likuiditas · TP1 50% lalu BE, TP2 · data 15M hingga 5000 candle' : 'Entry candle berikutnya · SL 1,5 ATR · TP 2R'),
                 const _InfoCard(title: 'PILIHAN INSTRUMEN', value: 'XAUUSD · USDJPY · EURUSD · GBPUSD', subtitle: 'Jalankan backtest satu per satu agar hasil tiap instrumen tidak tercampur. Perhitungan berjalan di HP; data candle diambil langsung dari Twelve Data.'),
                 const _InfoCard(title: 'CATATAN', value: 'Technical Backtest dahulu', subtitle: 'AI/Gemini tidak dipanggil untuk candle historis. AI Backtest memerlukan metode historis tersendiri dan pengujian biaya API.', valueSize: 15),
               ],

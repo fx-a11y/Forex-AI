@@ -57,6 +57,25 @@ String structureBias(List<Candle> c, {int k = 3}) {
   return 'NEUTRAL';
 }
 
+/// Tren EMA50 vs EMA200 pada penutupan candle terakhir.
+String emaTrend(List<Candle> c) {
+  if (c.isEmpty) return 'SIDEWAYS';
+  final cl = c.map((x) => x.close).toList();
+  final e50 = ema(cl, 50).last;
+  final e200 = ema(cl, 200).last;
+  return e50 > e200 ? 'BULLISH' : (e50 < e200 ? 'BEARISH' : 'SIDEWAYS');
+}
+
+/// Arah dari struktur 1H; jika netral, dari EMA 1H dan 15M yang searah.
+/// Struktur yang berlawanan dengan kedua EMA dianggap tidak jelas.
+String? decideDirection(String structure, dynamic trend1h, dynamic trend15m) {
+  if (structure == 'BULLISH') return (trend1h == 'BEARISH' && trend15m == 'BEARISH') ? null : 'BUY';
+  if (structure == 'BEARISH') return (trend1h == 'BULLISH' && trend15m == 'BULLISH') ? null : 'SELL';
+  if (trend1h == 'BULLISH' && trend15m == 'BULLISH') return 'BUY';
+  if (trend1h == 'BEARISH' && trend15m == 'BEARISH') return 'SELL';
+  return null;
+}
+
 class TradePlan {
   final String direction;
   final double entryLow, entryHigh, stopLoss, tp1, tp2, rr1, rr2;

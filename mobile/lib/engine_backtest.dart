@@ -80,7 +80,7 @@ Map<String, dynamic> _stats(List<Map<String, dynamic>> trades) {
 }
 
 /// Backtest mesin level institusional pada candle 15M ([m15] lama ke baru).
-/// Candle 1H dibentuk dari 15M. Order limit di tengah zona (berlaku 4 jam),
+/// Candle 1H dibentuk dari 15M. Order limit di tengah zona (berlaku 12 jam),
 /// SL awal, 50% posisi ditutup di TP1 lalu SL ke breakeven, sisanya ke TP2.
 /// Jika SL dan target tersentuh pada candle yang sama, SL dihitung lebih dulu.
 /// Gemini dan filter momentum 5M tidak ikut (tidak tersedia untuk data historis).
@@ -121,9 +121,9 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
       continue;
     }
 
-    // Tunggu harga menyentuh titik entry (maksimal 16 candle 15M = 4 jam).
+    // Tunggu harga menyentuh titik entry (maksimal 48 candle 15M = 12 jam).
     var fillIdx = -1;
-    final expire = math.min(m15.length - 1, t + 16);
+    final expire = math.min(m15.length - 1, t + 48);
     for (var j = t + 1; j <= expire; j++) {
       final b = m15[j];
       if (isBuy ? b.low <= mid : b.high >= mid) {
@@ -191,12 +191,15 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
       'entry_time': m15[fillIdx].time,
       'exit_time': m15[exitIdx].time,
       'in_session': _inSession(m15[fillIdx].time),
+      'discount': plan.discount,
     });
     t = math.max(exitIdx + 1, t + 2);
   }
 
   final all = _stats(trades);
   final ses = _stats(trades.where((x) => x['in_session'] == true).toList());
+  final disc = _stats(trades.where((x) => x['discount'] == true).toList());
+  final prem = _stats(trades.where((x) => x['discount'] != true).toList());
   return {
     'status': 'success',
     'pair': pair,
@@ -212,6 +215,7 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     'max_drawdown_r': all['max_dd'],
     'spread_cost_assumption': costR,
     'session': ses,
+    'by_location': {'discount': disc, 'premium': prem},
     'trades': trades.length > 100 ? trades.sublist(trades.length - 100) : trades,
     'disclaimer':
         'Backtest teknikal historis atas mesin level institusional, tanpa Gemini dan tanpa filter momentum 5M. Biaya diasumsikan ${costR.toStringAsFixed(2)} R per transaksi; belum memasukkan swap dan slippage variabel.',

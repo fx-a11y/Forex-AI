@@ -80,6 +80,7 @@ class TradePlan {
   final String direction;
   final double entryLow, entryHigh, stopLoss, tp1, tp2, rr1, rr2;
   final String zoneKind;
+  final bool discount;
   final List<String> notes;
   const TradePlan({
     required this.direction,
@@ -91,6 +92,7 @@ class TradePlan {
     required this.rr1,
     required this.rr2,
     required this.zoneKind,
+    required this.discount,
     required this.notes,
   });
 }
@@ -121,6 +123,7 @@ PlanOutcome buildPlan(String direction, List<Candle> m15, List<Candle> h1, doubl
       rr1: p.rr1,
       rr2: p.rr2,
       zoneKind: p.zoneKind,
+      discount: p.discount,
       notes: p.notes,
     ),
     '',
@@ -235,22 +238,25 @@ PlanOutcome _planLong(List<Candle> m15, List<Candle> h1, double price) {
     zones.add(_Zone(e50 - 0.25 * atr, e50 + 0.25 * atr, e50 - 0.25 * atr, m15.length - 1, 'EMA50'));
   }
 
-  final cands = zones
-      .where((z) => z.lo < price && price - z.hi <= 4 * atr && z.lo < eqLevel)
-      .toList();
+  final reach = 12 * atr;
+  final below = zones.where((z) => z.lo < price).toList();
+  final cands = below.where((z) => price - z.hi <= reach).toList();
   if (cands.isEmpty) {
-    return const PlanOutcome(
-        null, 'belum ada zona pullback valid (FVG / Order Block / EMA50) di area discount dalam jangkauan harga.');
+    if (below.isEmpty) {
+      return const PlanOutcome(null, 'tidak ada zona demand (FVG / Order Block / EMA50) di bawah harga saat ini.');
+    }
+    var nearest = double.infinity;
+    for (final z in below) {
+      nearest = math.min(nearest, price - z.hi);
+    }
+    return PlanOutcome(
+        null, 'zona pullback terdekat berjarak ${(nearest / atr).toStringAsFixed(1)} ATR 15M di bawah harga, di luar jangkauan 12 ATR. Tunggu harga mendekat.');
   }
   for (final z in cands) {
     var s = 0;
     if (z.kind == 'OB') s += 1;
     if (z.kind == 'FVG') s += 1;
-    if (z.hi <= eqLevel) {
-      s += 2;
-    } else {
-      s += 1;
-    }
+    if (z.hi <= eqLevel) s += 2;
     for (final o in cands) {
       if (!identical(o, z) && o.kind != z.kind && o.lo <= z.hi && o.hi >= z.lo) s += 2;
     }
@@ -323,7 +329,11 @@ PlanOutcome _planLong(List<Candle> m15, List<Candle> h1, double price) {
     var tp2v = tp2 ?? (mid + 3 * risk);
     if (tp2v <= tp1) tp2v = tp1 + risk;
 
-    final inDiscount = z.hi <= eqLevel ? 'di area discount' : 'di sekitar ekuilibrium';
+    final isDiscount = z.hi <= eqLevel;
+    final place = isDiscount
+        ? 'di area discount'
+        : (z.lo < eqLevel ? 'di sekitar ekuilibrium' : 'di area premium (kontinuasi tren, risiko lebih tinggi)');
+    final dist = math.max(0.0, price - z.hi) / atr;
     final conf = cands.where((o) => !identical(o, z) && o.kind != z.kind && o.lo <= z.hi && o.hi >= z.lo).length;
     return PlanOutcome(
       TradePlan(
@@ -336,8 +346,9 @@ PlanOutcome _planLong(List<Candle> m15, List<Candle> h1, double price) {
         rr1: (tp1 - mid) / risk,
         rr2: (tp2v - mid) / risk,
         zoneKind: z.kind,
+        discount: isDiscount,
         notes: [
-          'Zona ${z.kind} $inDiscount${conf > 0 ? ' dengan konfluensi $conf zona lain' : ''}.',
+          'Zona ${z.kind} $place${conf > 0 ? ' dengan konfluensi $conf zona lain' : ''}; berjarak ${dist.toStringAsFixed(1)} ATR 15M dari harga, pasang limit order.',
           'SL di balik origin struktur + buffer 0,3 ATR (risiko ${(risk / atr).toStringAsFixed(1)} ATR 15M).',
           '${tp1Fallback ? 'TP1 berbasis 2R (tidak ada likuiditas dekat)' : 'TP1 tepat sebelum likuiditas terdekat'}; ${tp2 != null ? 'TP2 di likuiditas berikutnya' : 'TP2 berbasis 3R'}.',
         ],

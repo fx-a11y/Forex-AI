@@ -14,6 +14,9 @@ const panel = Color(0xFF102331);
 const accent = Color(0xFF45D6C5);
 const pairs = supportedPairs;
 
+String _wrPf(dynamic m) => m is Map ? 'Win rate ${m['win_rate']}% · PF ${m['profit_factor'] ?? '—'}' : '—';
+String _detail(dynamic m) => m is Map ? '${m['total']} transaksi · Net ${m['net_r']} R · Max DD ${m['max_dd']} R' : '';
+
 class ForexAiApp extends StatelessWidget {
   const ForexAiApp({super.key});
   @override
@@ -348,6 +351,10 @@ class _HomePageState extends State<HomePage> {
                     subtitle: '${(backtest!['session'] as Map)['total']} transaksi · Net ${(backtest!['session'] as Map)['net_r']} R · Max DD ${(backtest!['session'] as Map)['max_dd']} R',
                     valueSize: 16,
                   ),
+                if (backtest!['by_location'] is Map) ...[
+                  _InfoCard(title: 'ZONA DISCOUNT', value: _wrPf((backtest!['by_location'] as Map)['discount']), subtitle: _detail((backtest!['by_location'] as Map)['discount']), valueSize: 16),
+                  _InfoCard(title: 'ZONA EKUILIBRIUM / PREMIUM', value: _wrPf((backtest!['by_location'] as Map)['premium']), subtitle: _detail((backtest!['by_location'] as Map)['premium']), valueSize: 16),
+                ],
                 _InfoCard(title: 'CATATAN', value: 'Backtest teknikal', subtitle: '${backtest!['disclaimer']}', valueSize: 15),
                 const Text('TRANSAKSI TERAKHIR', style: TextStyle(color: accent, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 8),
@@ -357,7 +364,7 @@ class _HomePageState extends State<HomePage> {
                       subtitle: 'Entry ${t['entry']} → Exit ${t['exit']}',
                     ))),
               ] else ...[
-                _InfoCard(title: 'METODE', value: backtestMethod == 'engine' ? 'Mesin institusional' : 'EMA50 / EMA200 + RSI14', subtitle: backtestMethod == 'engine' ? 'Struktur 1H · FVG/OB · likuiditas · TP1 50% lalu BE, TP2 · data 15M hingga 5000 candle' : 'Entry candle berikutnya · SL 1,5 ATR · TP 2R'),
+                _InfoCard(title: 'METODE', value: backtestMethod == 'engine' ? 'Mesin institusional' : 'EMA50 / EMA200 + RSI14', subtitle: backtestMethod == 'engine' ? 'Struktur 1H · FVG/OB · likuiditas · TP1 50% lalu BE, TP2 · order limit 12 jam · data 15M hingga 5000 candle' : 'Entry candle berikutnya · SL 1,5 ATR · TP 2R'),
                 const _InfoCard(title: 'PILIHAN INSTRUMEN', value: 'XAUUSD · USDJPY · EURUSD · GBPUSD', subtitle: 'Jalankan backtest satu per satu agar hasil tiap instrumen tidak tercampur. Perhitungan berjalan di HP; data candle diambil langsung dari Twelve Data.'),
                 const _InfoCard(title: 'CATATAN', value: 'Technical Backtest dahulu', subtitle: 'AI/Gemini tidak dipanggil untuk candle historis. AI Backtest memerlukan metode historis tersendiri dan pengujian biaya API.', valueSize: 15),
               ],

@@ -140,11 +140,70 @@ _Sim _simulate(
   return _Sim(realized + remaining * openR, m.length - 1);
 }
 
+
+const _qualityLabels = <String, String>{
+  'BASE': 'Baseline (tanpa filter tambahan)',
+  'DISCOUNT': 'Discount saja',
+  'FVG_OB': 'FVG / Order Block saja',
+  'SWEEP': 'Liquidity Sweep saja',
+  'STRUCTURE': 'Konfirmasi struktur 15M saja',
+  'COMBINED': 'Gabungan semua filter',
+};
+
+/// Sweep harus sudah terlihat pada candle yang telah selesai sebelum entry.
+/// Pivot memakai 2 candle kanan untuk menghindari pivot yang belum terkonfirmasi.
+bool _hasRecentLiquiditySweep(List<Candle> c, String direction, {int lookback = 16}) {
+  if (c.length < 12) return false;
+  final end = c.length - 1;
+  final start = math.max(0, end - lookback);
+  if (direction == 'BUY') {
+    for (final pivot in swingLows(c, 2)) {
+      if (pivot.i < start || pivot.i >= end - 2) continue;
+      for (var j = pivot.i + 3; j <= end; j++) {
+        if (c[j].low < pivot.p && c[j].close > pivot.p) return true;
+      }
+    }
+  } else {
+    for (final pivot in swingHighs(c, 2)) {
+      if (pivot.i < start || pivot.i >= end - 2) continue;
+      for (var j = pivot.i + 3; j <= end; j++) {
+        if (c[j].high > pivot.p && c[j].close < pivot.p) return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool _passesQualityFilter(String filter, TradePlan plan, List<Candle> m15w) {
+  final isDiscount = plan.discount;
+  final isFvgOrOb = plan.zoneKind == 'FVG' || plan.zoneKind == 'OB';
+  final hasSweep = _hasRecentLiquiditySweep(m15w, plan.direction);
+  final m15Bias = structureBias(m15w, k: 2);
+  final structureAligned = plan.direction == 'BUY'
+      ? m15Bias == 'BULLISH'
+      : m15Bias == 'BEARISH';
+  switch (filter) {
+    case 'DISCOUNT': return isDiscount;
+    case 'FVG_OB': return isFvgOrOb;
+    case 'SWEEP': return hasSweep;
+    case 'STRUCTURE': return structureAligned;
+    case 'COMBINED': return isDiscount && isFvgOrOb && hasSweep && structureAligned;
+    default: return true;
+  }
+}
+
 /// Satu putaran backtest berjalan maju. [confirm] false = order limit di tengah zona;
 /// true = tunggu harga menyentuh zona lalu masuk di penutupan candle 15M yang menunjukkan reaksi
 /// (bullish menutup di atas tengah zona untuk BUY, kebalikannya untuk SELL, maksimal 8 candle).
 /// Setiap transaksi dihitung untuk lima cara manajemen posisi sekaligus.
-List<Map<String, dynamic>> _runPass(List<Candle> m15, List<_Hour> hours, bool confirm, double costR, String sequenceMode) {
+List<Map<String, dynamic>> _runPass(
+  List<Candle> m15,
+  List<_Hour> hours,
+  bool confirm,
+  double costR,
+  String sequenceMode, {
+  String qualityFilter = 'BASE',
+}) {
   final trades = <Map<String, dynamic>>[];
   var hp = 0;
   var t = 400;
@@ -169,6 +228,10 @@ List<Map<String, dynamic>> _runPass(List<Candle> m15, List<_Hour> hours, bool co
       continue;
     }
     final p = plan;
+    if (!_passesQualityFilter(qualityFilter, p, m15w)) {
+      t += 2;
+      continue;
+    }
     final isBuy = p.direction == 'BUY';
     final mid = (p.entryLow + p.entryHigh) / 2;
     final expire = math.min(m15.length - 1, t + 48);
@@ -334,6 +397,22 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     }
     sessions[entry] = bySession;
   }
+  // Filter kualitas diuji satu per satu dan gabungannya, dengan entry dan
+  // manajemen BE yang sama agar dampak filter dapat dibandingkan secara adil.
+  final qualityMatrix = <Map<String, dynamic>>[];
+  for (final filter in _qualityLabels.keys) {
+    if (filter == 'BASE') continue;
+    for (final entry in const ['limit', 'confirm']) {
+      final rows = _runPass(m15, hours, entry == 'confirm', costR, 'BE', qualityFilter: filter);
+      qualityMatrix.add({
+        'entry': entry,
+        'filter': filter,
+        'label': '${_qualityLabels[filter]} · ${entry == 'limit' ? 'Limit' : 'Konfirmasi 15M'}',
+        ..._stats(rows),
+      });
+    }
+  }
+
   // Baseline results shown on the main summary remain limit + TP1/BE/TP2.
   final limitTrades = passes['limit']!['BE']!;
 
@@ -353,6 +432,22 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     top = null;
     best = 'Belum ada strategi yang lolos: kombinasi dengan minimal 15 transaksi belum menghasilkan PF > 1 dan net positif.';
   }
+
+  Map<String, dynamic>? bestQuality;
+  for (final r in qualityMatrix) {
+    if ((r['total'] as int) < 15) continue;
+    if (bestQuality == null ||
+        _pfValue(r['profit_factor']) > _pfValue(bestQuality['profit_factor']) ||
+        (_pfValue(r['profit_factor']) == _pfValue(bestQuality['profit_factor']) &&
+            (r['net_r'] as double) > (bestQuality['net_r'] as double))) {
+      bestQuality = r;
+    }
+  }
+  final qualityBest = bestQuality != null &&
+          _pfValue(bestQuality['profit_factor']) > 1.0 &&
+          (bestQuality['net_r'] as double) > 0
+      ? '${bestQuality['label']}: PF ${bestQuality['profit_factor']}, net ${bestQuality['net_r']} R (${bestQuality['total']} transaksi)'
+      : 'Belum ada filter kualitas yang lolos PF > 1 dan net positif dengan minimal 15 transaksi.';
 
   final all = _stats(limitTrades);
   final ses = _stats(limitTrades.where((x) => x['in_session'] == true).toList());
@@ -378,11 +473,13 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     'session': ses,
     'by_location': {'discount': disc, 'premium': prem},
     'matrix': matrix,
+    'quality_matrix': qualityMatrix,
+    'quality_best': qualityBest,
     'sessions': sessions,
     'best': best,
     'trades': limitTrades.length > 100 ? limitTrades.sublist(limitTrades.length - 100) : limitTrades,
     'disclaimer':
-        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Tiap mode manajemen kini disimulasikan sebagai jalur transaksi terpisah agar transaksi tidak tumpang tindih dalam satu portofolio. Biaya ${costR.toStringAsFixed(2)} R per transaksi; swap dan slippage variabel belum dihitung. Jam sesi mengasumsikan timestamp candle UTC. Tetap perlu uji out-of-sample dan forward test.',
+        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter Discount, FVG/OB, sweep, struktur 15M, dan gabungannya diuji terpisah memakai entry/manajemen BE yang sama. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. Biaya ${costR.toStringAsFixed(2)} R per transaksi; swap dan slippage variabel belum dihitung. Jam sesi mengasumsikan timestamp UTC. Wajib uji out-of-sample dan forward test.',
   };
 }
 

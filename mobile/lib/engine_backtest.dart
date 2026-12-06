@@ -43,10 +43,19 @@ List<_Hour> _hourly(List<Candle> m) {
 
 double _round(double v, int d) => double.parse(v.toStringAsFixed(d));
 
+String _sessionOf(String time) {
+  if (time.length < 13) return 'MALAM 20-24';
+  final hr = int.tryParse(time.substring(11, 13)) ?? 0;
+  if (hr < 7) return 'ASIA 00-07';
+  if (hr < 13) return 'LONDON 07-13';
+  if (hr < 16) return 'OVERLAP 13-16';
+  if (hr < 20) return 'NY 16-20';
+  return 'MALAM 20-24';
+}
+
 bool _inSession(String time) {
-  if (time.length < 13) return false;
-  final hr = int.tryParse(time.substring(11, 13));
-  return hr != null && hr >= 7 && hr < 20; // London + New York (UTC)
+  final s = _sessionOf(time);
+  return s == 'LONDON 07-13' || s == 'OVERLAP 13-16' || s == 'NY 16-20';
 }
 
 Map<String, dynamic> _stats(List<Map<String, dynamic>> trades) {
@@ -80,16 +89,62 @@ Map<String, dynamic> _stats(List<Map<String, dynamic>> trades) {
   };
 }
 
-/// Backtest mesin level institusional pada candle 15M ([m15] lama ke baru).
-/// Candle 1H dibentuk dari 15M. Order limit di tengah zona (berlaku 12 jam),
-/// SL awal, 50% posisi ditutup di TP1 lalu SL ke breakeven, sisanya ke TP2.
-/// Jika SL dan target tersentuh pada candle yang sama, SL dihitung lebih dulu.
-/// Gemini dan filter momentum 5M tidak ikut (tidak tersedia untuk data historis).
-Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double costR = 0.05}) {
-  if (m15.length < 800) {
-    throw ApiException('Data 15M hanya ${m15.length} candle; minimal 800 diperlukan.');
+class _Sim {
+  final double r;
+  final int idx;
+  const _Sim(this.r, this.idx);
+}
+
+/// Simulasi satu posisi dari candle [from]. [targets] berurutan dengan bobot [weights].
+/// SL diperiksa lebih dulu pada setiap candle; satu target per candle (konservatif).
+/// Jika [moveBe], SL pindah ke harga entry setelah target pertama.
+/// Jika [skipTargetsFirst], candle pertama hanya memeriksa SL (candle isi order limit).
+_Sim _simulate(
+  List<Candle> m,
+  int from,
+  bool isBuy,
+  double entry,
+  double sl0,
+  double risk,
+  List<double> targets,
+  List<double> weights,
+  bool moveBe,
+  bool skipTargetsFirst,
+) {
+  var sl = sl0;
+  var realized = 0.0;
+  var remaining = 1.0;
+  var next = 0;
+  for (var j = from; j < m.length; j++) {
+    final b = m[j];
+    if (isBuy ? b.low <= sl : b.high >= sl) {
+      final slR = (isBuy ? sl - entry : entry - sl) / risk;
+      return _Sim(realized + remaining * slR, j);
+    }
+    if (skipTargetsFirst && j == from) continue;
+    final tgt = targets[next];
+    if (isBuy ? b.high >= tgt : b.low <= tgt) {
+      final tR = (isBuy ? tgt - entry : entry - tgt) / risk;
+      realized += weights[next] * tR;
+      remaining -= weights[next];
+      next++;
+      if (next >= targets.length) return _Sim(realized, j);
+      if (moveBe && next == 1) {
+        sl = entry;
+        if (isBuy ? b.low <= sl : b.high >= sl) return _Sim(realized, j);
+      }
+    }
   }
-  final hours = _hourly(m15);
+  final last = m.last.close;
+  final openR = (isBuy ? last - entry : entry - last) / risk;
+  return _Sim(realized + remaining * openR, m.length - 1);
+}
+
+/// Satu putaran backtest berjalan maju. [confirm] false = order limit di tengah zona;
+/// true = tunggu harga menyentuh zona lalu masuk di penutupan candle 15M yang menunjukkan reaksi
+/// (bullish menutup di atas tengah zona untuk BUY, kebalikannya untuk SELL, maksimal 8 candle).
+/// Setiap transaksi dihitung untuk lima cara manajemen posisi sekaligus.
+List<Map<String, dynamic>> _runPass(List<Candle> m15, List<_Hour> hours, bool confirm, double costR) {
   final trades = <Map<String, dynamic>>[];
   var hp = 0;
   var t = 400;
@@ -113,98 +168,178 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
       t += 2;
       continue;
     }
+    final p = plan;
+    final isBuy = p.direction == 'BUY';
+    final mid = (p.entryLow + p.entryHigh) / 2;
+    final expire = math.min(m15.length - 1, t + 48);
 
-    final isBuy = plan.direction == 'BUY';
-    final mid = (plan.entryLow + plan.entryHigh) / 2;
-    final risk = isBuy ? mid - plan.stopLoss : plan.stopLoss - mid;
+    var entry = mid;
+    var startIdx = 0;
+    var skipFirst = true;
+    var fillIdx = -1;
+
+    if (!confirm) {
+      for (var j = t + 1; j <= expire; j++) {
+        final b = m15[j];
+        if (isBuy ? b.low <= mid : b.high >= mid) {
+          fillIdx = j;
+          break;
+        }
+        if (isBuy ? b.high >= p.tp1 : b.low <= p.tp1) break;
+      }
+      if (fillIdx < 0) {
+        t += 2;
+        continue;
+      }
+      startIdx = fillIdx;
+    } else {
+      var touch = -1;
+      for (var j = t + 1; j <= expire; j++) {
+        final b = m15[j];
+        if (isBuy ? b.low <= p.entryHigh : b.high >= p.entryLow) {
+          touch = j;
+          break;
+        }
+        if (isBuy ? b.high >= p.tp1 : b.low <= p.tp1) break;
+      }
+      if (touch < 0) {
+        t += 2;
+        continue;
+      }
+      var conf = -1;
+      final lastK = math.min(m15.length - 2, touch + 8);
+      for (var k = touch; k <= lastK; k++) {
+        final b = m15[k];
+        if (isBuy ? b.low <= p.stopLoss : b.high >= p.stopLoss) break;
+        final reacted = isBuy ? (b.close > b.open && b.close > mid) : (b.close < b.open && b.close < mid);
+        if (reacted) {
+          conf = k;
+          break;
+        }
+      }
+      if (conf < 0) {
+        t += 2;
+        continue;
+      }
+      entry = m15[conf].close;
+      startIdx = conf + 1;
+      skipFirst = false;
+      fillIdx = conf;
+    }
+
+    final risk = isBuy ? entry - p.stopLoss : p.stopLoss - entry;
     if (risk <= 0) {
       t += 2;
       continue;
     }
-
-    // Tunggu harga menyentuh titik entry (maksimal 48 candle 15M = 12 jam).
-    var fillIdx = -1;
-    final expire = math.min(m15.length - 1, t + 48);
-    for (var j = t + 1; j <= expire; j++) {
-      final b = m15[j];
-      if (isBuy ? b.low <= mid : b.high >= mid) {
-        fillIdx = j;
-        break;
+    if (confirm) {
+      final rr1c = (isBuy ? p.tp1 - entry : entry - p.tp1) / risk;
+      if (rr1c < 1.2) {
+        t += 2;
+        continue;
       }
-      final missed = isBuy ? b.high >= plan.tp1 : b.low <= plan.tp1;
-      if (missed) break;
-    }
-    if (fillIdx < 0) {
-      t += 2;
-      continue;
     }
 
-    var sl = plan.stopLoss;
-    var tp1Hit = false;
-    var rTotal = 0.0;
-    var result = 'END_OF_DATA';
-    var exitIdx = m15.length - 1;
-    var closed = false;
-    for (var j = fillIdx; j < m15.length; j++) {
-      final b = m15[j];
-      if (isBuy ? b.low <= sl : b.high >= sl) {
-        rTotal = tp1Hit ? 0.5 * plan.rr1 : -1.0;
-        result = tp1Hit ? 'TP1+BE' : 'SL';
-        exitIdx = j;
-        closed = true;
-        break;
-      }
-      if (j == fillIdx) continue; // candle isi: hanya SL yang diperiksa
-      if (!tp1Hit) {
-        if (isBuy ? b.high >= plan.tp1 : b.low <= plan.tp1) {
-          tp1Hit = true;
-          sl = mid;
-          if (isBuy ? b.low <= mid : b.high >= mid) {
-            rTotal = 0.5 * plan.rr1;
-            result = 'TP1+BE';
-            exitIdx = j;
-            closed = true;
-            break;
-          }
-        }
-      } else if (isBuy ? b.high >= plan.tp2 : b.low <= plan.tp2) {
-        rTotal = 0.5 * plan.rr1 + 0.5 * plan.rr2;
-        result = 'TP2';
-        exitIdx = j;
-        closed = true;
-        break;
-      }
-    }
-    if (!closed) {
-      final last = m15.last.close;
-      final open = (isBuy ? last - mid : mid - last) / risk;
-      rTotal = tp1Hit ? 0.5 * plan.rr1 + 0.5 * open : open;
-    }
-    rTotal -= costR;
+    final sign = isBuy ? 1.0 : -1.0;
+    _Sim sim(List<double> tg, List<double> w, bool be) =>
+        _simulate(m15, startIdx, isBuy, entry, p.stopLoss, risk, tg, w, be, skipFirst);
+    final base = sim([p.tp1, p.tp2], [0.5, 0.5], true);
+    final noBe = sim([p.tp1, p.tp2], [0.5, 0.5], false);
+    final t15 = sim([entry + sign * 1.5 * risk], [1.0], false);
+    final t2 = sim([entry + sign * 2.0 * risk], [1.0], false);
+    final tp1Only = sim([p.tp1], [1.0], false);
 
     trades.add({
-      'direction': plan.direction,
-      'entry': _round(mid, 5),
-      'stop_loss': _round(plan.stopLoss, 5),
-      'take_profit': _round(plan.tp1, 5),
-      'result': '$result · ${plan.zoneKind}',
-      'r_multiple': _round(rTotal, 3),
+      'direction': p.direction,
+      'entry': _round(entry, 5),
+      'exit': '—',
+      'stop_loss': _round(p.stopLoss, 5),
+      'take_profit': _round(p.tp1, 5),
+      'result': p.zoneKind,
+      'r_multiple': _round(base.r - costR, 3),
+      'modes': <String, double>{
+        'BE': base.r - costR,
+        'NOBE': noBe.r - costR,
+        'T15': t15.r - costR,
+        'T2': t2.r - costR,
+        'TP1': tp1Only.r - costR,
+      },
       'entry_time': m15[fillIdx].time,
-      'exit_time': m15[exitIdx].time,
+      'exit_time': m15[base.idx].time,
       'in_session': _inSession(m15[fillIdx].time),
-      'discount': plan.discount,
+      'session': _sessionOf(m15[fillIdx].time),
+      'discount': p.discount,
     });
-    t = math.max(exitIdx + 1, t + 2);
+    t = math.max(base.idx + 1, t + 2);
+  }
+  return trades;
+}
+
+const _mgmtLabels = <String, String>{
+  'BE': 'TP1 50% + BE + TP2',
+  'NOBE': 'TP1 50% tanpa BE + TP2',
+  'T15': 'Satu TP 1,5R',
+  'T2': 'Satu TP 2R',
+  'TP1': 'Satu TP di likuiditas',
+};
+
+double _pfValue(dynamic pf) => pf is num ? pf.toDouble() : (pf == 'Infinity' ? 99.0 : 0.0);
+
+/// Backtest mesin level institusional pada candle 15M ([m15] lama ke baru).
+/// Candle 1H dibentuk dari 15M. Dua cara entry (limit di zona, konfirmasi candle 15M)
+/// dibandingkan dengan lima cara manajemen posisi. Urutan transaksi mengikuti cara
+/// "TP1 50% + BE + TP2"; cara lain dihitung pada entry yang sama.
+/// Jika SL dan target tersentuh pada candle yang sama, SL dihitung lebih dulu.
+/// Gemini dan filter momentum 5M tidak ikut (tidak tersedia untuk data historis).
+Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double costR = 0.05}) {
+  if (m15.length < 800) {
+    throw ApiException('Data 15M hanya ${m15.length} candle; minimal 800 diperlukan.');
+  }
+  final hours = _hourly(m15);
+  final limitTrades = _runPass(m15, hours, false, costR);
+  final confTrades = _runPass(m15, hours, true, costR);
+
+  final matrix = <Map<String, dynamic>>[];
+  final sessions = <String, dynamic>{};
+  final passes = <String, List<Map<String, dynamic>>>{'limit': limitTrades, 'confirm': confTrades};
+  const entryLabels = {'limit': 'Limit di zona', 'confirm': 'Konfirmasi candle 15M'};
+  for (final e in passes.entries) {
+    for (final m in _mgmtLabels.entries) {
+      final rows = <Map<String, dynamic>>[
+        for (final x in e.value) {'r_multiple': (x['modes'] as Map<String, double>)[m.key]!}
+      ];
+      matrix.add({'entry': e.key, 'mgmt': m.key, 'label': '${entryLabels[e.key]} · ${m.value}', ..._stats(rows)});
+    }
+    final bySession = <String, dynamic>{};
+    for (final name in const ['ASIA 00-07', 'LONDON 07-13', 'OVERLAP 13-16', 'NY 16-20', 'MALAM 20-24']) {
+      final subset = e.value.where((x) => x['session'] == name).toList();
+      if (subset.isNotEmpty) bySession[name] = _stats(subset);
+    }
+    sessions[e.key] = bySession;
   }
 
-  final all = _stats(trades);
-  final ses = _stats(trades.where((x) => x['in_session'] == true).toList());
-  final disc = _stats(trades.where((x) => x['discount'] == true).toList());
-  final prem = _stats(trades.where((x) => x['discount'] != true).toList());
+  var best = 'Belum ada kombinasi dengan minimal 15 transaksi.';
+  Map<String, dynamic>? top;
+  for (final r in matrix) {
+    if ((r['total'] as int) < 15) continue;
+    if (top == null ||
+        _pfValue(r['profit_factor']) > _pfValue(top['profit_factor']) ||
+        (_pfValue(r['profit_factor']) == _pfValue(top['profit_factor']) && (r['net_r'] as double) > (top['net_r'] as double))) {
+      top = r;
+    }
+  }
+  if (top != null) {
+    best = '${top['label']}: PF ${top['profit_factor'] ?? '—'}, net ${top['net_r']} R (${top['total']} transaksi)';
+  }
+
+  final all = _stats(limitTrades);
+  final ses = _stats(limitTrades.where((x) => x['in_session'] == true).toList());
+  final disc = _stats(limitTrades.where((x) => x['discount'] == true).toList());
+  final prem = _stats(limitTrades.where((x) => x['discount'] != true).toList());
   return {
     'status': 'success',
     'pair': pair,
-    'strategy': 'Mesin institusional (struktur 1H, FVG/OB, likuiditas); TP1 50% lalu BE, TP2',
+    'strategy': 'Mesin institusional (struktur 1H, FVG/OB, likuiditas); baseline: limit di zona, TP1 50% lalu BE, TP2',
     'interval': '15min',
     'candles_used': m15.length,
     'total_trades': all['total'],
@@ -217,9 +352,12 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     'spread_cost_assumption': costR,
     'session': ses,
     'by_location': {'discount': disc, 'premium': prem},
-    'trades': trades.length > 100 ? trades.sublist(trades.length - 100) : trades,
+    'matrix': matrix,
+    'sessions': sessions,
+    'best': best,
+    'trades': limitTrades.length > 100 ? limitTrades.sublist(limitTrades.length - 100) : limitTrades,
     'disclaimer':
-        'Backtest teknikal historis atas mesin level institusional, tanpa Gemini dan tanpa filter momentum 5M. Biaya diasumsikan ${costR.toStringAsFixed(2)} R per transaksi; belum memasukkan swap dan slippage variabel.',
+        'Backtest teknikal historis atas mesin level institusional, tanpa Gemini dan tanpa filter momentum 5M. Biaya ${costR.toStringAsFixed(2)} R per transaksi; belum memasukkan swap dan slippage variabel. Perbandingan metode memakai entry yang sama sehingga hasilnya hanya menunjukkan pengaruh cara masuk dan manajemen posisi, bukan pasti hasil live.',
   };
 }
 

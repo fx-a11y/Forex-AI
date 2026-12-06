@@ -16,6 +16,25 @@ const pairs = supportedPairs;
 String _wrPf(dynamic m) => m is Map ? 'Win rate ${m['win_rate']}% · PF ${m['profit_factor'] ?? '—'}' : '—';
 String _detail(dynamic m) => m is Map ? '${m['total']} transaksi · Net ${m['net_r']} R · Max DD ${m['max_dd']} R' : '';
 
+String _matrixLines(dynamic matrix, String entry) {
+  if (matrix is! List) return '';
+  return matrix
+      .where((r) => r is Map && r['entry'] == entry)
+      .map((r) => '${r['label'].toString().split(' · ').last}: ${r['total']} trx · WR ${r['win_rate']}% · PF ${r['profit_factor'] ?? '—'} · Net ${r['net_r']} R')
+      .join('\n');
+}
+
+String _sessionLines(dynamic sessions, String entry) {
+  final s = sessions is Map ? sessions[entry] : null;
+  if (s is! Map) return 'Tidak ada transaksi.';
+  const order = ['ASIA 00-07', 'LONDON 07-13', 'OVERLAP 13-16', 'NY 16-20', 'MALAM 20-24'];
+  final lines = order.where((k) => s[k] is Map).map((k) {
+    final m = s[k] as Map;
+    return '$k UTC: ${m['total']} trx · WR ${m['win_rate']}% · PF ${m['profit_factor'] ?? '—'} · Net ${m['net_r']} R';
+  });
+  return lines.isEmpty ? 'Tidak ada transaksi.' : lines.join('\n');
+}
+
 class ForexAiApp extends StatelessWidget {
   const ForexAiApp({super.key});
   @override
@@ -352,6 +371,13 @@ class _HomePageState extends State<HomePage> {
                 if (backtest!['by_location'] is Map) ...[
                   _InfoCard(title: 'ZONA DISCOUNT', value: _wrPf((backtest!['by_location'] as Map)['discount']), subtitle: _detail((backtest!['by_location'] as Map)['discount']), valueSize: 16),
                   _InfoCard(title: 'ZONA EKUILIBRIUM / PREMIUM', value: _wrPf((backtest!['by_location'] as Map)['premium']), subtitle: _detail((backtest!['by_location'] as Map)['premium']), valueSize: 16),
+                ],
+                if (backtest!['matrix'] is List) ...[
+                  _InfoCard(title: 'KOMBINASI TERBAIK', value: '${backtest!['best']}', subtitle: 'Minimal 15 transaksi, diurutkan menurut profit factor lalu net R.', valueSize: 14),
+                  _InfoCard(title: 'ENTRY: LIMIT DI ZONA', value: 'Perbandingan manajemen posisi', subtitle: _matrixLines(backtest!['matrix'], 'limit'), valueSize: 14),
+                  _InfoCard(title: 'ENTRY: KONFIRMASI CANDLE 15M', value: 'Perbandingan manajemen posisi', subtitle: _matrixLines(backtest!['matrix'], 'confirm'), valueSize: 14),
+                  _InfoCard(title: 'PER SESI · ENTRY LIMIT', value: 'TP1 50% + BE + TP2', subtitle: _sessionLines(backtest!['sessions'], 'limit'), valueSize: 14),
+                  _InfoCard(title: 'PER SESI · ENTRY KONFIRMASI', value: 'TP1 50% + BE + TP2', subtitle: _sessionLines(backtest!['sessions'], 'confirm'), valueSize: 14),
                 ],
                 _InfoCard(title: 'CATATAN', value: 'Backtest teknikal', subtitle: '${backtest!['disclaimer']}', valueSize: 15),
                 const Text('TRANSAKSI TERAKHIR', style: TextStyle(color: accent, fontWeight: FontWeight.bold)),

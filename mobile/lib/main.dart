@@ -360,7 +360,9 @@ class _HomePageState extends State<HomePage> {
                 _InfoCard(title: 'TOTAL TRANSAKSI', value: '${backtest!['total_trades']}', subtitle: 'Candle digunakan: ${backtest!['candles_used']}'),
                 _InfoCard(title: 'WIN RATE', value: '${backtest!['win_rate']}%', subtitle: 'Menang: ${backtest!['wins']} · Kalah: ${backtest!['losses']}'),
                 _InfoCard(title: 'PROFIT FACTOR', value: '${backtest!['profit_factor'] ?? '—'}', subtitle: 'Net hasil: ${backtest!['net_profit_r']} R'),
-                _InfoCard(title: 'MAX DRAWDOWN', value: '${backtest!['max_drawdown_r']} R', subtitle: 'Asumsi spread: ${backtest!['spread_cost_assumption']}'),
+                _InfoCard(title: 'MAX DRAWDOWN', value: '${backtest!['max_drawdown_r']} R', subtitle: 'Asumsi biaya: ${backtest!['spread_cost_assumption']} R'),
+                if (backtest!['strategy_assessment'] != null)
+                  _InfoCard(title: 'EVALUASI STRATEGI', value: '${backtest!['strategy_assessment']}', subtitle: 'Hasil historis bukan jaminan performa live.', valueSize: 14),
                 if (backtest!['session'] is Map)
                   _InfoCard(
                     title: 'SESI LONDON/NY (07–20 UTC)',

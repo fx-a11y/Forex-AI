@@ -16,3 +16,12 @@
 - Jalankan GitHub Actions untuk membangun APK.
 - Setelah APK terpasang, jalankan ulang backtest untuk setiap pair dengan data yang sama.
 - Bandingkan hasil lama dan baru. Hasil mode selain baseline dapat berubah karena sekarang dihitung sebagai portofolio mandiri.
+
+
+## Tahap lanjutan – filter kualitas entry
+- Backtest kini membandingkan filter Discount saja, FVG/OB saja, Liquidity Sweep saja, konfirmasi struktur 15M saja, dan gabungan semua filter.
+- Filter dibandingkan dengan entry limit/konfirmasi 15M dan manajemen TP1 50% + BE + TP2 yang sama agar dampak filter lebih mudah diisolasi.
+- Sweep menggunakan pivot yang sudah terkonfirmasi (dua candle kanan) dan hanya data yang tersedia sampai candle sinyal; ini mengurangi risiko memakai pivot yang belum diketahui saat itu.
+- Hasil filter ditampilkan terpisah dari matriks manajemen posisi baseline. Filter gabungan belum tentu lebih baik; jumlah transaksi dan drawdown tetap harus diperiksa.
+- Perubahan hanya pada `engine_backtest.dart` dan tampilan hasil backtest di `main.dart`. `analysis_service.dart` dan `levels.dart` tidak diubah; analisis LIVE tidak berubah.
+- Hasil tetap eksploratif: belum ada walk-forward/out-of-sample otomatis, biaya masih asumsi R tetap, dan sesi mengasumsikan timestamp UTC.

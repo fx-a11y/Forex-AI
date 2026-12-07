@@ -51,3 +51,8 @@ Tab Backtest punya pilihan metode. **Mesin institusional** (bawaan) memakai logi
 
 ## Keamanan
 API key disimpan terenkripsi di perangkat dan dikirim hanya ke Twelve Data, Marketaux, dan Google Gemini melalui HTTPS. Jangan commit API key ke GitHub. Karena aplikasi memegang key langsung, siapa pun yang memiliki akses ke HP yang sudah di-root dapat membacanya; gunakan key dengan batas kuota dan cabut bila perlu.
+
+
+### Backtest tahap 2
+
+Mesin backtest menguji filter tunggal, enam kombinasi pasangan filter, serta gabungan seluruh filter. Hasil juga dipisah secara kronologis 70% in-sample dan 30% out-of-sample. Performa OOS ditampilkan terpisah dan tidak digunakan untuk memilih filter terbaik. Pengujian tetap memerlukan validasi data riil, biaya spread/slippage aktual, serta forward test.

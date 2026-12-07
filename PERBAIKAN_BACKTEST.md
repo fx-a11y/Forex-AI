@@ -25,3 +25,15 @@
 - Hasil filter ditampilkan terpisah dari matriks manajemen posisi baseline. Filter gabungan belum tentu lebih baik; jumlah transaksi dan drawdown tetap harus diperiksa.
 - Perubahan hanya pada `engine_backtest.dart` dan tampilan hasil backtest di `main.dart`. `analysis_service.dart` dan `levels.dart` tidak diubah; analisis LIVE tidak berubah.
 - Hasil tetap eksploratif: belum ada walk-forward/out-of-sample otomatis, biaya masih asumsi R tetap, dan sesi mengasumsikan timestamp UTC.
+
+
+## Tahap 2 — kombinasi filter dan validasi kronologis
+
+- Menambahkan enam kombinasi pasangan: Discount+FVG/OB, Discount+Sweep, Discount+Struktur, FVG/OB+Sweep, FVG/OB+Struktur, dan Sweep+Struktur.
+- Mempertahankan pengujian filter tunggal dan gabungan seluruh filter.
+- Menambahkan pemisahan kronologis 70% in-sample dan 30% out-of-sample.
+- Pada pengujian OOS, candle sebelum batas split hanya dipakai sebagai warm-up indikator; transaksi OOS baru boleh dimulai setelah batas split.
+- Pemilihan filter kualitas terbaik dilakukan berdasarkan hasil in-sample, lalu hasil out-of-sample ditampilkan terpisah. OOS tidak dipakai untuk memilih filter.
+- Ranking manajemen posisi yang tampil di ringkasan seluruh periode bersifat deskriptif, bukan dasar final memilih strategi.
+
+Catatan: 5.000 candle 15 menit hanya mencakup rentang historis terbatas (tergantung ketersediaan data dan sesi). Jika jumlah transaksi OOS belum cukup, hasilnya harus dianggap belum konklusif. Belum ada klaim PF, win rate, atau profit aktual sebelum aplikasi menjalankan backtest dengan API key dan data riil.

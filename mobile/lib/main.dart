@@ -33,6 +33,15 @@ String _qualityLines(dynamic matrix) {
       .join('\n');
 }
 
+String _validationLines(dynamic matrix) {
+  if (matrix is! List || matrix.isEmpty) return 'Belum ada hasil validasi.';
+  return matrix.where((r) => r is Map).map((r) {
+    final isStats = r['in_sample'] is Map ? r['in_sample'] as Map : const {};
+    final oos = r['out_of_sample'] is Map ? r['out_of_sample'] as Map : const {};
+    return '${r['label']}\nIS: ${isStats['total'] ?? 0} trx · PF ${isStats['profit_factor'] ?? '—'} · Net ${isStats['net_r'] ?? 0} R · DD ${isStats['max_dd'] ?? 0} R\nOOS: ${oos['total'] ?? 0} trx · PF ${oos['profit_factor'] ?? '—'} · Net ${oos['net_r'] ?? 0} R · DD ${oos['max_dd'] ?? 0} R';
+  }).join('\n\n');
+}
+
 String _sessionLines(dynamic sessions, String entry) {
   final s = sessions is Map ? sessions[entry] : null;
   if (s is! Map) return 'Tidak ada transaksi.';
@@ -388,6 +397,7 @@ class _HomePageState extends State<HomePage> {
                   _InfoCard(title: 'ENTRY: LIMIT DI ZONA', value: 'Perbandingan manajemen posisi', subtitle: _matrixLines(backtest!['matrix'], 'limit'), valueSize: 14),
                   _InfoCard(title: 'ENTRY: KONFIRMASI CANDLE 15M', value: 'Perbandingan manajemen posisi', subtitle: _matrixLines(backtest!['matrix'], 'confirm'), valueSize: 14),
                   _InfoCard(title: 'FILTER KUALITAS ENTRY', value: '${backtest!['quality_best'] ?? 'Belum diuji'}', subtitle: _qualityLines(backtest!['quality_matrix']), valueSize: 14),
+                  _InfoCard(title: 'VALIDASI OUT-OF-SAMPLE (70/30)', value: 'Uji data berurutan', subtitle: _validationLines(backtest!['validation_matrix']), valueSize: 13),
                   _InfoCard(title: 'PER SESI · ENTRY LIMIT', value: 'TP1 50% + BE + TP2', subtitle: _sessionLines(backtest!['sessions'], 'limit'), valueSize: 14),
                   _InfoCard(title: 'PER SESI · ENTRY KONFIRMASI', value: 'TP1 50% + BE + TP2', subtitle: _sessionLines(backtest!['sessions'], 'confirm'), valueSize: 14),
                 ],

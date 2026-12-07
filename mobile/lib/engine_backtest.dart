@@ -147,6 +147,12 @@ const _qualityLabels = <String, String>{
   'FVG_OB': 'FVG / Order Block saja',
   'SWEEP': 'Liquidity Sweep saja',
   'STRUCTURE': 'Konfirmasi struktur 15M saja',
+  'DISCOUNT_FVG_OB': 'Discount + FVG/OB',
+  'DISCOUNT_SWEEP': 'Discount + Liquidity Sweep',
+  'DISCOUNT_STRUCTURE': 'Discount + Struktur 15M',
+  'FVG_OB_SWEEP': 'FVG/OB + Liquidity Sweep',
+  'FVG_OB_STRUCTURE': 'FVG/OB + Struktur 15M',
+  'SWEEP_STRUCTURE': 'Liquidity Sweep + Struktur 15M',
   'COMBINED': 'Gabungan semua filter',
 };
 
@@ -187,6 +193,12 @@ bool _passesQualityFilter(String filter, TradePlan plan, List<Candle> m15w) {
     case 'FVG_OB': return isFvgOrOb;
     case 'SWEEP': return hasSweep;
     case 'STRUCTURE': return structureAligned;
+    case 'DISCOUNT_FVG_OB': return isDiscount && isFvgOrOb;
+    case 'DISCOUNT_SWEEP': return isDiscount && hasSweep;
+    case 'DISCOUNT_STRUCTURE': return isDiscount && structureAligned;
+    case 'FVG_OB_SWEEP': return isFvgOrOb && hasSweep;
+    case 'FVG_OB_STRUCTURE': return isFvgOrOb && structureAligned;
+    case 'SWEEP_STRUCTURE': return hasSweep && structureAligned;
     case 'COMBINED': return isDiscount && isFvgOrOb && hasSweep && structureAligned;
     default: return true;
   }
@@ -203,10 +215,11 @@ List<Map<String, dynamic>> _runPass(
   double costR,
   String sequenceMode, {
   String qualityFilter = 'BASE',
+  int startAt = 400,
 }) {
   final trades = <Map<String, dynamic>>[];
   var hp = 0;
-  var t = 400;
+  var t = math.max(400, startAt);
   while (t < m15.length - 20) {
     while (hp < hours.length && hours[hp].endIdx <= t) {
       hp++;
@@ -413,6 +426,43 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     }
   }
 
+  // Uji kronologis 70/30: 70% awal untuk in-sample, 30% akhir untuk
+  // out-of-sample. OOS tetap memakai candle sebelum batas hanya sebagai
+  // warm-up indikator; transaksi baru boleh dimulai setelah batas tersebut.
+  final split = (m15.length * 0.70).floor();
+  final inSampleCandles = m15.sublist(0, split);
+  final inSampleHours = _hourly(inSampleCandles);
+  final validationMatrix = <Map<String, dynamic>>[];
+  final validationFilters = <String>['BASE', ..._qualityLabels.keys.where((k) => k != 'BASE')];
+  for (final filter in validationFilters) {
+    for (final entry in const ['limit', 'confirm']) {
+      final isRows = _runPass(
+        inSampleCandles,
+        inSampleHours,
+        entry == 'confirm',
+        costR,
+        'BE',
+        qualityFilter: filter,
+      );
+      final oosRows = _runPass(
+        m15,
+        hours,
+        entry == 'confirm',
+        costR,
+        'BE',
+        qualityFilter: filter,
+        startAt: split,
+      );
+      validationMatrix.add({
+        'filter': filter,
+        'entry': entry,
+        'label': '${_qualityLabels[filter] ?? 'Baseline'} · ${entry == 'limit' ? 'Limit' : 'Konfirmasi 15M'}',
+        'in_sample': _stats(isRows),
+        'out_of_sample': _stats(oosRows),
+      });
+    }
+  }
+
   // Baseline results shown on the main summary remain limit + TP1/BE/TP2.
   final limitTrades = passes['limit']!['BE']!;
 
@@ -434,20 +484,28 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
   }
 
   Map<String, dynamic>? bestQuality;
-  for (final r in qualityMatrix) {
-    if ((r['total'] as int) < 15) continue;
-    if (bestQuality == null ||
-        _pfValue(r['profit_factor']) > _pfValue(bestQuality['profit_factor']) ||
-        (_pfValue(r['profit_factor']) == _pfValue(bestQuality['profit_factor']) &&
-            (r['net_r'] as double) > (bestQuality['net_r'] as double))) {
+  for (final r in validationMatrix) {
+    if (r['filter'] == 'BASE') continue;
+    final isStats = r['in_sample'] as Map<String, dynamic>;
+    if ((isStats['total'] as int) < 15) continue;
+    if (bestQuality == null) {
+      bestQuality = r;
+      continue;
+    }
+    final bestIs = bestQuality['in_sample'] as Map<String, dynamic>;
+    if (_pfValue(isStats['profit_factor']) > _pfValue(bestIs['profit_factor']) ||
+        (_pfValue(isStats['profit_factor']) == _pfValue(bestIs['profit_factor']) &&
+            (isStats['net_r'] as double) > (bestIs['net_r'] as double))) {
       bestQuality = r;
     }
   }
+  final bestIsStats = bestQuality?['in_sample'] as Map<String, dynamic>?;
+  final bestOosStats = bestQuality?['out_of_sample'] as Map<String, dynamic>?;
   final qualityBest = bestQuality != null &&
-          _pfValue(bestQuality['profit_factor']) > 1.0 &&
-          (bestQuality['net_r'] as double) > 0
-      ? '${bestQuality['label']}: PF ${bestQuality['profit_factor']}, net ${bestQuality['net_r']} R (${bestQuality['total']} transaksi)'
-      : 'Belum ada filter kualitas yang lolos PF > 1 dan net positif dengan minimal 15 transaksi.';
+          _pfValue(bestIsStats?['profit_factor']) > 1.0 &&
+          ((bestIsStats?['net_r'] as double?) ?? 0) > 0
+      ? '${bestQuality['label']} dipilih dari IS: PF ${bestIsStats?['profit_factor']}, net ${bestIsStats?['net_r']} R (${bestIsStats?['total']} trx). Hasil OOS: PF ${bestOosStats?['profit_factor'] ?? '—'}, net ${bestOosStats?['net_r'] ?? 0} R (${bestOosStats?['total'] ?? 0} trx).'
+      : 'Belum ada filter kualitas yang lolos PF > 1 dan net positif dengan minimal 15 transaksi pada in-sample.';
 
   final all = _stats(limitTrades);
   final ses = _stats(limitTrades.where((x) => x['in_session'] == true).toList());
@@ -475,11 +533,13 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     'matrix': matrix,
     'quality_matrix': qualityMatrix,
     'quality_best': qualityBest,
+    'validation_split_percent': 70,
+    'validation_matrix': validationMatrix,
     'sessions': sessions,
-    'best': best,
+    'best': '$best (peringkat dari seluruh periode; gunakan validasi IS/OOS sebelum memilih strategi)',
     'trades': limitTrades.length > 100 ? limitTrades.sublist(limitTrades.length - 100) : limitTrades,
     'disclaimer':
-        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter Discount, FVG/OB, sweep, struktur 15M, dan gabungannya diuji terpisah memakai entry/manajemen BE yang sama. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. Biaya ${costR.toStringAsFixed(2)} R per transaksi; swap dan slippage variabel belum dihitung. Jam sesi mengasumsikan timestamp UTC. Wajib uji out-of-sample dan forward test.',
+        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter tunggal, enam kombinasi pasangan, dan gabungan seluruh filter diuji dengan entry/manajemen BE yang sama. Validasi kronologis 70/30: bagian awal in-sample dan bagian akhir out-of-sample; OOS memakai data sebelum batas hanya sebagai warm-up dan hanya membuka transaksi setelah batas. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. Biaya ${costR.toStringAsFixed(2)} R per transaksi; swap dan slippage variabel belum dihitung. Jam sesi mengasumsikan timestamp UTC. Wajib uji out-of-sample dan forward test.',
   };
 }
 

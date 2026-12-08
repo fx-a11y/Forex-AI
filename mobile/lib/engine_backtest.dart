@@ -215,6 +215,7 @@ List<Map<String, dynamic>> _runPass(
   double costR,
   String sequenceMode, {
   String qualityFilter = 'BASE',
+  String? sessionFilter,
   int startAt = 400,
 }) {
   final trades = <Map<String, dynamic>>[];
@@ -304,6 +305,12 @@ List<Map<String, dynamic>> _runPass(
       startIdx = conf + 1;
       skipFirst = false;
       fillIdx = conf;
+    }
+
+    // Filter sesi diterapkan berdasarkan waktu entry aktual, bukan waktu sinyal.
+    if (sessionFilter != null && _sessionOf(m15[fillIdx].time) != sessionFilter) {
+      t = math.max(fillIdx + 1, t + 2);
+      continue;
     }
 
     final risk = isBuy ? entry - p.stopLoss : p.stopLoss - entry;
@@ -429,6 +436,28 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     }
   }
 
+  // Matriks sesi: setiap sesi diuji sebagai filter entry tersendiri.
+  // Statistik dipisahkan per entry dan manajemen posisi.
+  const sessionNames = ['ASIA 00-07', 'LONDON 07-13', 'OVERLAP 13-16', 'NY 16-20', 'MALAM 20-24'];
+  final sessionMatrix = <Map<String, dynamic>>[];
+  for (final sessionName in sessionNames) {
+    for (final entry in const ['limit', 'confirm']) {
+      for (final mode in _mgmtLabels.keys) {
+        final rows = _runPass(
+          m15, hours, entry == 'confirm', costR, mode,
+          sessionFilter: sessionName,
+        );
+        sessionMatrix.add({
+          'session': sessionName,
+          'entry': entry,
+          'mgmt': mode,
+          'label': '$sessionName · ${entry == 'limit' ? 'Limit' : 'Konfirmasi 15M'} · ${_mgmtLabels[mode]}',
+          ..._stats(rows),
+        });
+      }
+    }
+  }
+
   // Uji kronologis 70/30: 70% awal untuk in-sample, 30% akhir untuk
   // out-of-sample. OOS tetap memakai candle sebelum batas hanya sebagai
   // warm-up indikator; transaksi baru boleh dimulai setelah batas tersebut.
@@ -460,6 +489,30 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
         'filter': filter,
         'entry': entry,
         'label': '${_qualityLabels[filter] ?? 'Baseline'} · ${entry == 'limit' ? 'Limit' : 'Konfirmasi 15M'}',
+        'in_sample': _stats(isRows),
+        'out_of_sample': _stats(oosRows),
+      });
+    }
+  }
+
+  // Validasi out-of-sample per sesi. Sesi tidak dipilih berdasarkan hasil OOS;
+  // seluruh sesi dilaporkan agar tidak terjadi pemilihan pemenang setelah melihat OOS.
+  final sessionValidationMatrix = <Map<String, dynamic>>[];
+  for (final sessionName in sessionNames) {
+    for (final entry in const ['limit', 'confirm']) {
+      final isRows = _runPass(
+        inSampleCandles, inSampleHours, entry == 'confirm', costR, 'BE',
+        sessionFilter: sessionName,
+      );
+      final oosRows = _runPass(
+        m15, hours, entry == 'confirm', costR, 'BE',
+        sessionFilter: sessionName,
+        startAt: split,
+      );
+      sessionValidationMatrix.add({
+        'session': sessionName,
+        'entry': entry,
+        'label': '$sessionName · ${entry == 'limit' ? 'Limit' : 'Konfirmasi 15M'}',
         'in_sample': _stats(isRows),
         'out_of_sample': _stats(oosRows),
       });
@@ -539,10 +592,12 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     'validation_split_percent': 70,
     'validation_matrix': validationMatrix,
     'sessions': sessions,
+    'session_matrix': sessionMatrix,
+    'session_validation_matrix': sessionValidationMatrix,
     'best': '$best (peringkat dari seluruh periode; gunakan validasi IS/OOS sebelum memilih strategi)',
     'trades': limitTrades.length > 100 ? limitTrades.sublist(limitTrades.length - 100) : limitTrades,
     'disclaimer':
-        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter tunggal, enam kombinasi pasangan, dan gabungan seluruh filter diuji dengan entry/manajemen BE yang sama. Validasi kronologis 70/30: bagian awal in-sample dan bagian akhir out-of-sample; OOS memakai data sebelum batas hanya sebagai warm-up dan hanya membuka transaksi setelah batas. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. Biaya ${costR.toStringAsFixed(2)} R per transaksi; swap dan slippage variabel belum dihitung. Jam sesi mengasumsikan timestamp UTC. Wajib uji out-of-sample dan forward test.',
+        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter tunggal, enam kombinasi pasangan, gabungan seluruh filter, dan filter sesi diuji secara terpisah. Validasi kronologis 70/30: bagian awal in-sample dan bagian akhir out-of-sample; OOS memakai data sebelum batas hanya sebagai warm-up dan hanya membuka transaksi setelah batas. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. Biaya ${costR.toStringAsFixed(2)} R per transaksi; swap dan slippage variabel belum dihitung. Jam sesi mengasumsikan timestamp UTC. Wajib uji out-of-sample dan forward test.',
   };
 }
 

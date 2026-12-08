@@ -42,6 +42,21 @@ String _validationLines(dynamic matrix) {
   }).join('\n\n');
 }
 
+String _sessionValidationLines(dynamic matrix, String entry) {
+  if (matrix is! List || matrix.isEmpty) return 'Belum ada hasil validasi sesi.';
+  return matrix.where((r) => r is Map && r['entry'] == entry).map((r) {
+    final isStats = r['in_sample'] is Map ? r['in_sample'] as Map : const {};
+    final oos = r['out_of_sample'] is Map ? r['out_of_sample'] as Map : const {};
+    return '${r['session']}\nIS: ${isStats['total'] ?? 0} trx · WR ${isStats['win_rate'] ?? 0}% · PF ${isStats['profit_factor'] ?? '—'} · Net ${isStats['net_r'] ?? 0} R\nOOS: ${oos['total'] ?? 0} trx · WR ${oos['win_rate'] ?? 0}% · PF ${oos['profit_factor'] ?? '—'} · Net ${oos['net_r'] ?? 0} R';
+  }).join('\n\n');
+}
+
+String _sessionMatrixLines(dynamic matrix, String entry) {
+  if (matrix is! List || matrix.isEmpty) return 'Belum ada matriks sesi.';
+  return matrix.where((r) => r is Map && r['entry'] == entry && r['mgmt'] == 'BE').map((r) =>
+      '${r['session']}: ${r['total']} trx · WR ${r['win_rate']}% · PF ${r['profit_factor'] ?? '—'} · Net ${r['net_r']} R · DD ${r['max_dd']} R').join('\n');
+}
+
 String _sessionLines(dynamic sessions, String entry) {
   final s = sessions is Map ? sessions[entry] : null;
   if (s is! Map) return 'Tidak ada transaksi.';
@@ -400,6 +415,10 @@ class _HomePageState extends State<HomePage> {
                   _InfoCard(title: 'VALIDASI OUT-OF-SAMPLE (70/30)', value: 'Uji data berurutan', subtitle: _validationLines(backtest!['validation_matrix']), valueSize: 13),
                   _InfoCard(title: 'PER SESI · ENTRY LIMIT', value: 'TP1 50% + BE + TP2', subtitle: _sessionLines(backtest!['sessions'], 'limit'), valueSize: 14),
                   _InfoCard(title: 'PER SESI · ENTRY KONFIRMASI', value: 'TP1 50% + BE + TP2', subtitle: _sessionLines(backtest!['sessions'], 'confirm'), valueSize: 14),
+                  _InfoCard(title: 'OPTIMASI SESI · ENTRY LIMIT', value: 'Filter sesi + TP1 50% / BE / TP2', subtitle: _sessionMatrixLines(backtest!['session_matrix'], 'limit'), valueSize: 13),
+                  _InfoCard(title: 'OPTIMASI SESI · ENTRY KONFIRMASI', value: 'Filter sesi + TP1 50% / BE / TP2', subtitle: _sessionMatrixLines(backtest!['session_matrix'], 'confirm'), valueSize: 13),
+                  _InfoCard(title: 'VALIDASI SESI IS/OOS · ENTRY LIMIT', value: '70% data awal / 30% data akhir', subtitle: _sessionValidationLines(backtest!['session_validation_matrix'], 'limit'), valueSize: 12),
+                  _InfoCard(title: 'VALIDASI SESI IS/OOS · ENTRY KONFIRMASI', value: '70% data awal / 30% data akhir', subtitle: _sessionValidationLines(backtest!['session_validation_matrix'], 'confirm'), valueSize: 12),
                 ],
                 _InfoCard(title: 'CATATAN', value: 'Backtest teknikal', subtitle: '${backtest!['disclaimer']}', valueSize: 15),
                 const Text('TRANSAKSI TERAKHIR', style: TextStyle(color: accent, fontWeight: FontWeight.bold)),

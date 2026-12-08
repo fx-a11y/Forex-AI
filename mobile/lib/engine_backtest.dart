@@ -221,7 +221,10 @@ List<Map<String, dynamic>> _runPass(
   var hp = 0;
   var t = math.max(400, startAt);
   while (t < m15.length - 20) {
-    while (hp < hours.length && hours[hp].endIdx <= t) {
+    // Candle 15M bertimestamp pada waktu pembukaan. Karena itu, candle 1H
+    // yang memuat candle 15M saat ini belum selesai dan tidak boleh dipakai.
+    // Hanya masukkan bucket 1H setelah ada candle 15M dari jam berikutnya.
+    while (hp < hours.length && hours[hp].endIdx < t) {
       hp++;
     }
     if (hp < 100) {

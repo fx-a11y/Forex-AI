@@ -37,3 +37,19 @@
 - Ranking manajemen posisi yang tampil di ringkasan seluruh periode bersifat deskriptif, bukan dasar final memilih strategi.
 
 Catatan: 5.000 candle 15 menit hanya mencakup rentang historis terbatas (tergantung ketersediaan data dan sesi). Jika jumlah transaksi OOS belum cukup, hasilnya harus dianggap belum konklusif. Belum ada klaim PF, win rate, atau profit aktual sebelum aplikasi menjalankan backtest dengan API key dan data riil.
+
+
+## Audit GBPUSD — koreksi candle 1H belum selesai
+
+- Timestamp candle Twelve Data digunakan sebagai waktu pembukaan candle 15M. Bucket 1H yang masih memuat candle 15M saat ini sebelumnya ikut dipakai sebagai data 1H, padahal jam tersebut belum selesai.
+- Perhitungan kini hanya memakai candle 1H yang bucket-nya telah berakhir sebelum candle 15M saat ini. Ini mencegah struktur/EMA 1H membaca candle jam yang masih berjalan pada titik simulasi historis.
+- Perubahan ini berlaku umum untuk backtest engine semua pair, bukan hanya GBPUSD. Mesin LIVE tidak diubah.
+- Biaya masih asumsi tetap 0,05R per transaksi; belum merepresentasikan spread broker GBPUSD yang sebenarnya. Hasil baru perlu dibandingkan dengan spread dan slippage sesuai akun broker sebelum mengambil keputusan.
+
+## Tahap optimasi sesi dan validasi sesi
+- Backtest kini menguji setiap sesi (Asia, London, overlap, New York, malam) sebagai filter entry tersendiri.
+- Matriks sesi dipisahkan menurut entry Limit/Konfirmasi dan lima mode manajemen posisi.
+- Validasi 70/30 juga melaporkan in-sample dan out-of-sample untuk setiap sesi dan jenis entry.
+- Pemilihan sesi tidak dilakukan berdasarkan hasil OOS; semua sesi ditampilkan agar mengurangi bias pemilihan.
+- Jam sesi tetap mengasumsikan timestamp candle UTC. Hasil bergantung pada zona waktu timestamp yang diberikan API.
+- Perubahan hanya pada mesin dan tampilan backtest; LIVE tidak diubah.

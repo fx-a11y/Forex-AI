@@ -499,6 +499,10 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     }
   }
 
+  // Filter validasi dipakai oleh walk-forward dan matriks IS/OOS di bawah.
+  // Deklarasikan sebelum pemakaian agar tersedia pada seluruh blok fungsi.
+  final validationFilters = <String>['BASE', ..._qualityLabels.keys.where((k) => k != 'BASE')];
+
   // Walk-forward expanding window: 50% data awal sebagai train minimum,
   // lalu lima blok OOS berurutan masing-masing sekitar 10% dari keseluruhan data.
   // Pada setiap fold, filter/entry dipilih hanya dari data sebelum fold OOS.
@@ -576,7 +580,6 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
   final inSampleCandles = m15.sublist(0, split);
   final inSampleHours = _hourly(inSampleCandles);
   final validationMatrix = <Map<String, dynamic>>[];
-  final validationFilters = <String>['BASE', ..._qualityLabels.keys.where((k) => k != 'BASE')];
   for (final filter in validationFilters) {
     for (final entry in const ['limit', 'confirm']) {
       final isRows = _runPass(

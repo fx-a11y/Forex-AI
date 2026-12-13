@@ -42,6 +42,21 @@ String _validationLines(dynamic matrix) {
   }).join('\n\n');
 }
 
+String _walkForwardLines(dynamic folds) {
+  if (folds is! List || folds.isEmpty) {
+    return 'Data belum cukup untuk 5 fold (butuh minimal 800 candle train dan 100 candle per fold).';
+  }
+  return folds.where((r) => r is Map).map((r) {
+    final isStats = r['in_sample'] is Map ? r['in_sample'] as Map : const {};
+    final oos = r['out_of_sample'] is Map ? r['out_of_sample'] as Map : const {};
+    final base = r['baseline_out_of_sample'] is Map ? r['baseline_out_of_sample'] as Map : const {};
+    return 'FOLD ${r['fold']} · ${r['selected']}\n'
+        'IS: ${isStats['total'] ?? 0} trx · PF ${isStats['profit_factor'] ?? '—'} · Net ${isStats['net_r'] ?? '—'} R\n'
+        'OOS terpilih: ${oos['total'] ?? 0} trx · PF ${oos['profit_factor'] ?? '—'} · Net ${oos['net_r'] ?? 0} R · DD ${oos['max_dd'] ?? 0} R\n'
+        'OOS baseline: ${base['total'] ?? 0} trx · PF ${base['profit_factor'] ?? '—'} · Net ${base['net_r'] ?? 0} R';
+  }).join('\n\n');
+}
+
 String _sessionValidationLines(dynamic matrix, String entry) {
   if (matrix is! List || matrix.isEmpty) return 'Belum ada hasil validasi sesi.';
   return matrix.where((r) => r is Map && r['entry'] == entry).map((r) {
@@ -413,6 +428,7 @@ class _HomePageState extends State<HomePage> {
                   _InfoCard(title: 'ENTRY: KONFIRMASI CANDLE 15M', value: 'Perbandingan manajemen posisi', subtitle: _matrixLines(backtest!['matrix'], 'confirm'), valueSize: 14),
                   _InfoCard(title: 'FILTER KUALITAS ENTRY', value: '${backtest!['quality_best'] ?? 'Belum diuji'}', subtitle: _qualityLines(backtest!['quality_matrix']), valueSize: 14),
                   _InfoCard(title: 'VALIDASI OUT-OF-SAMPLE (70/30)', value: 'Uji data berurutan', subtitle: _validationLines(backtest!['validation_matrix']), valueSize: 13),
+                  _InfoCard(title: 'WALK-FORWARD 5 FOLD', value: 'Training berkembang · pengujian berurutan', subtitle: _walkForwardLines(backtest!['walk_forward_folds']), valueSize: 12),
                   _InfoCard(title: 'PER SESI · ENTRY LIMIT', value: 'TP1 50% + BE + TP2', subtitle: _sessionLines(backtest!['sessions'], 'limit'), valueSize: 14),
                   _InfoCard(title: 'PER SESI · ENTRY KONFIRMASI', value: 'TP1 50% + BE + TP2', subtitle: _sessionLines(backtest!['sessions'], 'confirm'), valueSize: 14),
                   _InfoCard(title: 'OPTIMASI SESI · ENTRY LIMIT', value: 'Filter sesi + TP1 50% / BE / TP2', subtitle: _sessionMatrixLines(backtest!['session_matrix'], 'limit'), valueSize: 13),

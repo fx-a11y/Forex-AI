@@ -412,6 +412,19 @@ const _mgmtLabels = <String, String>{
 
 double _pfValue(dynamic pf) => pf is num ? pf.toDouble() : (pf == 'Infinity' ? 99.0 : 0.0);
 
+/// Skor seleksi IS yang tidak hanya mengejar PF. Sampel kecil mendapat penalti,
+/// drawdown mengurangi skor, dan kandidat tanpa expectancy positif ditolak.
+double _selectionScore(Map<String, dynamic> stats) {
+  final n = (stats['closed_total'] as int?) ?? (stats['total'] as int? ?? 0);
+  final net = (stats['net_r'] as num?)?.toDouble() ?? 0.0;
+  final pf = _pfValue(stats['profit_factor']);
+  final dd = (stats['max_dd'] as num?)?.toDouble() ?? 0.0;
+  if (n < 20 || net <= 0 || pf <= 1.0) return double.negativeInfinity;
+  final sampleReliability = n / (n + 30.0);
+  final pfQuality = math.min(pf, 3.0);
+  return (net / (1.0 + dd)) * sampleReliability * math.sqrt(pfQuality);
+}
+
 /// Validasi integritas candle sebelum dipakai backtest. Gap waktu diperbolehkan
 /// karena pasar forex tutup pada akhir pekan/libur, tetapi timestamp harus unik
 /// dan naik, serta OHLC harus masuk akal.
@@ -527,6 +540,66 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
   final inSampleHours = _hourly(inSampleCandles);
   final validationMatrix = <Map<String, dynamic>>[];
   final validationFilters = <String>['BASE', ..._qualityLabels.keys.where((k) => k != 'BASE')];
+
+  // Expanding walk-forward: 50% train awal, lalu 5 blok uji berurutan.
+  // Kandidat dipilih hanya dari train menggunakan skor gabungan net R,
+  // drawdown, PF dan reliabilitas sampel; bukan PF tertinggi semata.
+  final walkForward = <Map<String, dynamic>>[];
+  final foldSize = (m15.length * 0.10).floor();
+  final initialTrain = m15.length - (foldSize * 5);
+  if (foldSize >= 100 && initialTrain >= 800) {
+    for (var fold = 0; fold < 5; fold++) {
+      final testStart = initialTrain + fold * foldSize;
+      final testEnd = fold == 4 ? m15.length : math.min(m15.length, testStart + foldSize);
+      if (testEnd - testStart < 100) continue;
+      final trainCandles = m15.sublist(0, testStart);
+      final trainHours = _hourly(trainCandles);
+      Map<String, dynamic>? chosen;
+      Map<String, dynamic>? chosenStats;
+      var chosenScore = double.negativeInfinity;
+      for (final filter in validationFilters) {
+        for (final entry in const ['limit', 'confirm']) {
+          final rows = _runPass(trainCandles, trainHours, entry == 'confirm', costR, 'BE', qualityFilter: filter);
+          final stats = _stats(rows);
+          final score = _selectionScore(stats);
+          if (score > chosenScore) {
+            chosenScore = score;
+            chosen = {'filter': filter, 'entry': entry};
+            chosenStats = stats;
+          }
+        }
+      }
+      final foldCandles = m15.sublist(0, testEnd);
+      final foldHours = _hourly(foldCandles);
+      final baselineRows = _runPass(foldCandles, foldHours, false, costR, 'BE', qualityFilter: 'BASE', startAt: testStart);
+      if (chosen == null || chosenStats == null) {
+        walkForward.add({
+          'fold': fold + 1,
+          'train_candles': testStart,
+          'test_candles': testEnd - testStart,
+          'selected': 'Tidak ada kandidat IS yang memenuhi syarat (minimal 20 transaksi, PF > 1, net positif)',
+          'in_sample': null,
+          'out_of_sample': _stats(baselineRows),
+          'baseline_out_of_sample': _stats(baselineRows),
+        });
+        continue;
+      }
+      final selectedRows = _runPass(foldCandles, foldHours, chosen['entry'] == 'confirm', costR, 'BE', qualityFilter: chosen['filter'] as String, startAt: testStart);
+      walkForward.add({
+        'fold': fold + 1,
+        'train_candles': testStart,
+        'test_candles': testEnd - testStart,
+        'selected': '${_qualityLabels[chosen['filter']]} · ${chosen['entry'] == 'limit' ? 'Limit' : 'Konfirmasi 15M'}',
+        'selected_filter': chosen['filter'],
+        'selected_entry': chosen['entry'],
+        'selection_score': _round(chosenScore, 4),
+        'in_sample': chosenStats,
+        'out_of_sample': _stats(selectedRows),
+        'baseline_out_of_sample': _stats(baselineRows),
+      });
+    }
+  }
+
   for (final filter in validationFilters) {
     for (final entry in const ['limit', 'confirm']) {
       final isRows = _runPass(
@@ -605,14 +678,8 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     if (r['filter'] == 'BASE') continue;
     final isStats = r['in_sample'] as Map<String, dynamic>;
     if ((isStats['total'] as int) < 15) continue;
-    if (bestQuality == null) {
-      bestQuality = r;
-      continue;
-    }
-    final bestIs = bestQuality['in_sample'] as Map<String, dynamic>;
-    if (_pfValue(isStats['profit_factor']) > _pfValue(bestIs['profit_factor']) ||
-        (_pfValue(isStats['profit_factor']) == _pfValue(bestIs['profit_factor']) &&
-            (isStats['net_r'] as double) > (bestIs['net_r'] as double))) {
+    if (bestQuality == null ||
+        _selectionScore(isStats) > _selectionScore(bestQuality['in_sample'] as Map<String, dynamic>)) {
       bestQuality = r;
     }
   }
@@ -655,13 +722,15 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     'quality_best': qualityBest,
     'validation_split_percent': 70,
     'validation_matrix': validationMatrix,
+    'walk_forward_folds': walkForward,
+    'walk_forward_folds_expected': 5,
     'sessions': sessions,
     'session_matrix': sessionMatrix,
     'session_validation_matrix': sessionValidationMatrix,
     'best': '$best (peringkat dari seluruh periode; gunakan validasi IS/OOS sebelum memilih strategi)',
     'trades': limitTrades.length > 100 ? limitTrades.sublist(limitTrades.length - 100) : limitTrades,
     'disclaimer':
-        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter tunggal, enam kombinasi pasangan, gabungan seluruh filter, dan filter sesi diuji secara terpisah. Validasi kronologis 70/30: bagian awal in-sample dan bagian akhir out-of-sample; OOS memakai data sebelum batas hanya sebagai warm-up dan hanya membuka transaksi setelah batas. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. Biaya ${costR.toStringAsFixed(2)} R per transaksi (masih asumsi seragam bawaan; swap, spread aktual broker, dan slippage variabel belum dihitung). Jam sesi mengasumsikan timestamp UTC. Wajib uji out-of-sample dan forward test.',
+        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter tunggal, enam kombinasi pasangan, gabungan seluruh filter, dan filter sesi diuji secara terpisah. Validasi kronologis 70/30 dan expanding walk-forward lima fold; kandidat dipilih dari train dengan skor gabungan net R, drawdown, PF, dan reliabilitas sampel; OOS memakai data sebelum batas hanya sebagai warm-up dan hanya membuka transaksi setelah batas. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. Biaya ${costR.toStringAsFixed(2)} R per transaksi (masih asumsi seragam bawaan; swap, spread aktual broker, dan slippage variabel belum dihitung). Jam sesi mengasumsikan timestamp UTC. Wajib uji out-of-sample dan forward test.',
   };
 }
 

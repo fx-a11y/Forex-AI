@@ -66,7 +66,9 @@ Map<String, dynamic> _stats(List<Map<String, dynamic>> trades) {
   var wins = 0, losses = 0, breakeven = 0;
   var gp = 0.0, gl = 0.0, eq = 0.0, peak = 0.0, dd = 0.0;
   var floating = 0.0;
+  var gapExits = 0;
   for (final t in closed) {
+    if (t['exit_reason'] == 'STOP_GAP' || t['exit_reason'] == 'TARGET_GAP') gapExits++;
     final r = t['r_multiple'] as double;
     if (r > 0.0005) {
       wins++;
@@ -98,6 +100,7 @@ Map<String, dynamic> _stats(List<Map<String, dynamic>> trades) {
     'wins': wins,
     'losses': losses,
     'breakeven': breakeven,
+    'gap_exits': gapExits,
     'win_rate': decided == 0 ? 0 : _round(wins / decided * 100, 2),
     'profit_factor': pf,
     'net_r': _round(eq, 3),
@@ -111,11 +114,17 @@ class _Sim {
   final double r;
   final int idx;
   final bool openAtEnd;
-  const _Sim(this.r, this.idx, {this.openAtEnd = false});
+  final double? exitPrice;
+  final String exitReason;
+  const _Sim(this.r, this.idx, {
+    this.openAtEnd = false,
+    this.exitPrice,
+    this.exitReason = 'UNKNOWN',
+  });
 }
 
 /// Simulasi satu posisi dari candle [from]. [targets] berurutan dengan bobot [weights].
-/// SL diperiksa lebih dulu pada setiap candle; satu target per candle (konservatif).
+/// SL diperiksa lebih dulu pada setiap candle; gap pada SL/TP memakai harga open; satu target per candle.
 /// Jika [moveBe], SL pindah ke harga entry setelah target pertama.
 /// Jika [skipTargetsFirst], candle pertama hanya memeriksa SL (candle isi order limit).
 _Sim _simulate(
@@ -136,9 +145,18 @@ _Sim _simulate(
   var next = 0;
   for (var j = from; j < m.length; j++) {
     final b = m[j];
-    if (isBuy ? b.low <= sl : b.high >= sl) {
-      final slR = (isBuy ? sl - entry : entry - sl) / risk;
-      return _Sim(realized + remaining * slR, j);
+    // Stop order gap handling: bila candle dibuka melewati SL, eksekusi
+    // diasumsikan pada harga open, bukan harga SL yang sudah terlewati.
+    // Jika hanya wick menyentuh SL, eksekusi tetap pada level SL.
+    final stopHit = isBuy ? b.low <= sl : b.high >= sl;
+    if (stopHit) {
+      final exit = isBuy
+          ? (b.open < sl ? b.open : sl)
+          : (b.open > sl ? b.open : sl);
+      final slR = (isBuy ? exit - entry : entry - exit) / risk;
+      return _Sim(realized + remaining * slR, j,
+          exitPrice: exit,
+          exitReason: (isBuy ? b.open < sl : b.open > sl) ? 'STOP_GAP' : (sl == entry ? 'BREAKEVEN' : 'STOP_LOSS'));
     }
     if (skipTargetsFirst && j == from) continue;
     final tgt = targets[next];
@@ -150,19 +168,25 @@ _Sim _simulate(
       // dikreditkan. Ini mencegah hasil optimistis akibat asumsi urutan harga.
       final beAlsoHit = moveBe && next == 0 &&
           (isBuy ? b.low <= entry : b.high >= entry);
-      if (beAlsoHit) return _Sim(realized, j);
+      if (beAlsoHit) return _Sim(realized, j, exitPrice: entry, exitReason: 'AMBIGUOUS_TP1_BE');
 
-      final tR = (isBuy ? tgt - entry : entry - tgt) / risk;
+      // Target limit dapat memperoleh harga open yang lebih baik jika pasar
+      // gap melewati target. Jika hanya wick menyentuh, gunakan harga target.
+      final fill = isBuy
+          ? (b.open > tgt ? b.open : tgt)
+          : (b.open < tgt ? b.open : tgt);
+      final tR = (isBuy ? fill - entry : entry - fill) / risk;
       realized += weights[next] * tR;
       remaining -= weights[next];
       next++;
-      if (next >= targets.length) return _Sim(realized, j);
+      if (next >= targets.length) return _Sim(realized, j, exitPrice: fill,
+          exitReason: (isBuy ? b.open > tgt : b.open < tgt) ? 'TARGET_GAP' : 'TAKE_PROFIT');
       if (moveBe && next == 1) sl = entry;
     }
   }
   final last = m.last.close;
   final openR = (isBuy ? last - entry : entry - last) / risk;
-  return _Sim(realized + remaining * openR, m.length - 1, openAtEnd: true);
+  return _Sim(realized + remaining * openR, m.length - 1, openAtEnd: true, exitPrice: null, exitReason: 'OPEN_AT_END');
 }
 
 
@@ -378,7 +402,8 @@ List<Map<String, dynamic>> _runPass(
     trades.add({
       'direction': p.direction,
       'entry': _round(entry, 5),
-      'exit': '—',
+      'exit': selectedSim.exitPrice == null ? '—' : _round(selectedSim.exitPrice!, 5),
+      'exit_reason': selectedSim.exitReason,
       'stop_loss': _round(p.stopLoss, 5),
       'take_profit': _round(p.tp1, 5),
       'result': p.zoneKind,
@@ -463,7 +488,7 @@ void _validateCandles(List<Candle> candles) {
 /// Candle 1H dibentuk dari 15M. Dua cara entry (limit di zona, konfirmasi candle 15M)
 /// dibandingkan dengan lima cara manajemen posisi. Setiap kombinasi entry/manajemen
 /// memiliki urutan transaksi independen agar posisi tidak tumpang tindih dalam statistiknya.
-/// Jika SL awal dan target tersentuh pada candle yang sama, SL dihitung lebih dulu. Jika TP1 dan level BE sama-sama tersentuh dalam candle yang sama, hasil dihitung konservatif sebagai BE sebelum TP1.
+/// Jika SL awal dan target tersentuh pada candle yang sama, SL dihitung lebih dulu. Stop/target yang dilewati saat gap dieksekusi pada harga open candle. Jika TP1 dan level BE sama-sama tersentuh dalam candle yang sama, hasil dihitung konservatif sebagai BE sebelum TP1.
 /// Gemini dan filter momentum 5M tidak ikut (tidak tersedia untuk data historis).
 Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double costR = 0.05}) {
   _validateCandles(m15);
@@ -730,7 +755,7 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     'best': '$best (peringkat dari seluruh periode; gunakan validasi IS/OOS sebelum memilih strategi)',
     'trades': limitTrades.length > 100 ? limitTrades.sublist(limitTrades.length - 100) : limitTrades,
     'disclaimer':
-        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter tunggal, enam kombinasi pasangan, gabungan seluruh filter, dan filter sesi diuji secara terpisah. Validasi kronologis 70/30 dan expanding walk-forward lima fold; kandidat dipilih dari train dengan skor gabungan net R, drawdown, PF, dan reliabilitas sampel; OOS memakai data sebelum batas hanya sebagai warm-up dan hanya membuka transaksi setelah batas. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. Biaya ${costR.toStringAsFixed(2)} R per transaksi (masih asumsi seragam bawaan; swap, spread aktual broker, dan slippage variabel belum dihitung). Jam sesi mengasumsikan timestamp UTC. Wajib uji out-of-sample dan forward test.',
+        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter tunggal, enam kombinasi pasangan, gabungan seluruh filter, dan filter sesi diuji secara terpisah. Validasi kronologis 70/30 dan expanding walk-forward lima fold; kandidat dipilih dari train dengan skor gabungan net R, drawdown, PF, dan reliabilitas sampel; OOS memakai data sebelum batas hanya sebagai warm-up dan hanya membuka transaksi setelah batas. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. Eksekusi gap pada stop/target menggunakan open candle; slippage tambahan belum dimodelkan. Biaya ${costR.toStringAsFixed(2)} R per transaksi (masih asumsi seragam bawaan; swap, spread aktual broker, dan slippage variabel belum dihitung). Jam sesi mengasumsikan timestamp UTC. Wajib uji out-of-sample dan forward test.',
   };
 }
 

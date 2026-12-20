@@ -149,15 +149,17 @@ List<_Zone> _demandZones(List<Candle> c, List<double> atr) {
     final b = c[i];
     final d = c[i + 1];
     if (atr[i].isNaN) continue;
+    // FVG baru sah setelah candle ketiga (d) selesai. Karena c hanya
+    // berisi candle sampai waktu evaluasi, d tidak boleh candle masa depan.
     if (d.low > a.high && b.close > b.open && (d.low - a.high) >= 0.1 * atr[i]) {
-      var filled = false;
+      var fullyFilled = false;
       for (var j = i + 2; j < c.length; j++) {
         if (c[j].low <= a.high) {
-          filled = true;
+          fullyFilled = true;
           break;
         }
       }
-      if (!filled) zones.add(_Zone(a.high, d.low, a.low, i, 'FVG'));
+      if (!fullyFilled) zones.add(_Zone(a.high, d.low, a.low, i, 'FVG'));
     }
   }
 
@@ -173,14 +175,21 @@ List<_Zone> _demandZones(List<Candle> c, List<double> atr) {
     if (x.close <= hh) continue;
     for (var k = j - 1; k >= math.max(0, j - 5); k--) {
       if (c[k].close < c[k].open) {
-        var broken = false;
-        for (var m = j + 1; m < c.length; m++) {
-          if (c[m].close < c[k].low) {
-            broken = true;
+        var invalidated = false;
+        // Setelah displacement, OB bullish tidak lagi dianggap fresh jika
+        // harga sudah kembali menyentuh zona atau menutup di bawah origin.
+        // Candle displacement (j) dikecualikan karena dapat overlap dengan
+        // candle origin secara normal.
+        for (var m = k + 1; m < c.length; m++) {
+          if (m == j) continue;
+          if (c[m].low <= c[k].high || c[m].close < c[k].low) {
+            invalidated = true;
             break;
           }
         }
-        if (!broken) zones.add(_Zone(c[k].low, c[k].high, c[k].low, k, 'OB'));
+        if (!invalidated) {
+          zones.add(_Zone(c[k].low, c[k].high, c[k].low, k, 'OB'));
+        }
         break;
       }
     }

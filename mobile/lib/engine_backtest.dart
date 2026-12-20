@@ -310,7 +310,18 @@ List<Map<String, dynamic>> _runPass(
     if (!confirm) {
       for (var j = t + 1; j <= expire; j++) {
         final b = m15[j];
-        if (isBuy ? b.low <= mid : b.high >= mid) {
+        final touched = isBuy ? b.low <= mid : b.high >= mid;
+        if (touched) {
+          // Limit order yang dilewati gap memperoleh harga open yang lebih baik.
+          // Jika open sudah menembus SL, setup dilewati: urutan intrabar tidak
+          // diketahui dan tidak boleh mengasumsikan fill yang menguntungkan.
+          final gappedThroughStop = isBuy
+              ? b.open <= p.stopLoss
+              : b.open >= p.stopLoss;
+          if (gappedThroughStop) break;
+          entry = isBuy
+              ? (b.open < mid ? b.open : mid)
+              : (b.open > mid ? b.open : mid);
           fillIdx = j;
           break;
         }
@@ -417,6 +428,8 @@ List<Map<String, dynamic>> _runPass(
         'TP1': tp1Only.r - costR,
       },
       'entry_time': m15[fillIdx].time,
+      'entry_fill_type': confirm ? 'CONFIRM_CLOSE' :
+          (entry == mid ? 'LIMIT_ZONE' : 'LIMIT_GAP_PRICE_IMPROVEMENT'),
       'exit_time': m15[selectedSim.idx].time,
       'in_session': _inSession(m15[fillIdx].time),
       'session': _sessionOf(m15[fillIdx].time),
@@ -755,7 +768,7 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     'best': '$best (peringkat dari seluruh periode; gunakan validasi IS/OOS sebelum memilih strategi)',
     'trades': limitTrades.length > 100 ? limitTrades.sublist(limitTrades.length - 100) : limitTrades,
     'disclaimer':
-        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter tunggal, enam kombinasi pasangan, gabungan seluruh filter, dan filter sesi diuji secara terpisah. Validasi kronologis 70/30 dan expanding walk-forward lima fold; kandidat dipilih dari train dengan skor gabungan net R, drawdown, PF, dan reliabilitas sampel; OOS memakai data sebelum batas hanya sebagai warm-up dan hanya membuka transaksi setelah batas. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. Eksekusi gap pada stop/target menggunakan open candle; slippage tambahan belum dimodelkan. Biaya ${costR.toStringAsFixed(2)} R per transaksi (masih asumsi seragam bawaan; swap, spread aktual broker, dan slippage variabel belum dihitung). Jam sesi mengasumsikan timestamp UTC. Wajib uji out-of-sample dan forward test.',
+        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter tunggal, enam kombinasi pasangan, gabungan seluruh filter, dan filter sesi diuji secara terpisah. Validasi kronologis 70/30 dan expanding walk-forward lima fold; kandidat dipilih dari train dengan skor gabungan net R, drawdown, PF, dan reliabilitas sampel; OOS memakai data sebelum batas hanya sebagai warm-up dan hanya membuka transaksi setelah batas. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. OB yang sudah dimitigasi dibuang; FVG hanya memakai candle formasi yang sudah selesai dan zona yang belum full-fill. Limit gap memakai open jika lebih baik dan dilewati jika open sudah menembus SL. Eksekusi gap pada stop/target menggunakan open candle; slippage tambahan belum dimodelkan. Biaya ${costR.toStringAsFixed(2)} R per transaksi (masih asumsi seragam bawaan; swap, spread aktual broker, dan slippage variabel belum dihitung). Jam sesi mengasumsikan timestamp UTC. Wajib uji out-of-sample dan forward test.',
   };
 }
 

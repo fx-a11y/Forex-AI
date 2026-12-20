@@ -43,19 +43,64 @@ List<_Hour> _hourly(List<Candle> m) {
 
 double _round(double v, int d) => double.parse(v.toStringAsFixed(d));
 
+// Sesi diklasifikasikan dari jam lokal pusat finansial, bukan blok UTC tetap.
+// Ini menangani DST London dan New York sehingga label sesi tidak bergeser
+// satu jam selama pergantian musim. Timestamp data API diperlakukan sebagai UTC.
+int _lastSundayOfMonth(int year, int month) {
+  final lastDay = DateTime.utc(year, month + 1, 0);
+  return lastDay.day - lastDay.weekday % 7;
+}
+
+int _nthSundayOfMonth(int year, int month, int n) {
+  final first = DateTime.utc(year, month, 1);
+  final firstSunday = 1 + (7 - first.weekday) % 7;
+  return firstSunday + (n - 1) * 7;
+}
+
+bool _isLondonDst(DateTime utc) {
+  final startDay = _lastSundayOfMonth(utc.year, 3);
+  final endDay = _lastSundayOfMonth(utc.year, 10);
+  final start = DateTime.utc(utc.year, 3, startDay, 1);
+  final end = DateTime.utc(utc.year, 10, endDay, 1);
+  return !utc.isBefore(start) && utc.isBefore(end);
+}
+
+bool _isNewYorkDst(DateTime utc) {
+  final startDay = _nthSundayOfMonth(utc.year, 3, 2);
+  final endDay = _nthSundayOfMonth(utc.year, 11, 1);
+  final start = DateTime.utc(utc.year, 3, startDay, 7);
+  final end = DateTime.utc(utc.year, 11, endDay, 6);
+  return !utc.isBefore(start) && utc.isBefore(end);
+}
+
+DateTime? _asUtc(String time) {
+  final parsed = DateTime.tryParse(time.trim().replaceFirst(' ', 'T'));
+  if (parsed == null) return null;
+  // Twelve Data diminta dengan timezone UTC; pertahankan komponen timestamp
+  // sebagai UTC sekalipun string respons tidak menyertakan akhiran Z.
+  return DateTime.utc(parsed.year, parsed.month, parsed.day,
+      parsed.hour, parsed.minute, parsed.second, parsed.millisecond);
+}
+
 String _sessionOf(String time) {
-  if (time.length < 13) return 'MALAM 20-24';
-  final hr = int.tryParse(time.substring(11, 13)) ?? 0;
-  if (hr < 7) return 'ASIA 00-07';
-  if (hr < 13) return 'LONDON 07-13';
-  if (hr < 16) return 'OVERLAP 13-16';
-  if (hr < 20) return 'NY 16-20';
-  return 'MALAM 20-24';
+  final utc = _asUtc(time);
+  if (utc == null) return 'MALAM';
+  final londonHour = (utc.hour + (_isLondonDst(utc) ? 1 : 0)) % 24;
+  final nyHour = (utc.hour + (_isNewYorkDst(utc) ? 20 : 19)) % 24;
+  final tokyoHour = (utc.hour + 9) % 24;
+  final london = londonHour >= 8 && londonHour < 17;
+  final newYork = nyHour >= 8 && nyHour < 17;
+  final tokyo = tokyoHour >= 9 && tokyoHour < 18;
+  if (london && newYork) return 'OVERLAP';
+  if (london) return 'LONDON';
+  if (newYork) return 'NY';
+  if (tokyo) return 'ASIA';
+  return 'MALAM';
 }
 
 bool _inSession(String time) {
   final s = _sessionOf(time);
-  return s == 'LONDON 07-13' || s == 'OVERLAP 13-16' || s == 'NY 16-20';
+  return s == 'LONDON' || s == 'OVERLAP' || s == 'NY';
 }
 
 Map<String, dynamic> _stats(List<Map<String, dynamic>> trades) {
@@ -550,7 +595,7 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
 
   // Matriks sesi: setiap sesi diuji sebagai filter entry tersendiri.
   // Statistik dipisahkan per entry dan manajemen posisi.
-  const sessionNames = ['ASIA 00-07', 'LONDON 07-13', 'OVERLAP 13-16', 'NY 16-20', 'MALAM 20-24'];
+  const sessionNames = ['ASIA', 'LONDON', 'OVERLAP', 'NY', 'MALAM'];
   final sessionMatrix = <Map<String, dynamic>>[];
   for (final sessionName in sessionNames) {
     for (final entry in const ['limit', 'confirm']) {
@@ -768,7 +813,7 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     'best': '$best (peringkat dari seluruh periode; gunakan validasi IS/OOS sebelum memilih strategi)',
     'trades': limitTrades.length > 100 ? limitTrades.sublist(limitTrades.length - 100) : limitTrades,
     'disclaimer':
-        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter tunggal, enam kombinasi pasangan, gabungan seluruh filter, dan filter sesi diuji secara terpisah. Validasi kronologis 70/30 dan expanding walk-forward lima fold; kandidat dipilih dari train dengan skor gabungan net R, drawdown, PF, dan reliabilitas sampel; OOS memakai data sebelum batas hanya sebagai warm-up dan hanya membuka transaksi setelah batas. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. OB yang sudah dimitigasi dibuang; FVG hanya memakai candle formasi yang sudah selesai dan zona yang belum full-fill. Limit gap memakai open jika lebih baik dan dilewati jika open sudah menembus SL. Eksekusi gap pada stop/target menggunakan open candle; slippage tambahan belum dimodelkan. Biaya ${costR.toStringAsFixed(2)} R per transaksi (masih asumsi seragam bawaan; swap, spread aktual broker, dan slippage variabel belum dihitung). Jam sesi mengasumsikan timestamp UTC. Wajib uji out-of-sample dan forward test.',
+        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter tunggal, enam kombinasi pasangan, gabungan seluruh filter, dan filter sesi diuji secara terpisah. Validasi kronologis 70/30 dan expanding walk-forward lima fold; kandidat dipilih dari train dengan skor gabungan net R, drawdown, PF, dan reliabilitas sampel; OOS memakai data sebelum batas hanya sebagai warm-up dan hanya membuka transaksi setelah batas. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. OB yang sudah dimitigasi dibuang; FVG hanya memakai candle formasi yang sudah selesai dan zona yang belum full-fill. Limit gap memakai open jika lebih baik dan dilewati jika open sudah menembus SL. Eksekusi gap pada stop/target menggunakan open candle; slippage tambahan belum dimodelkan. Biaya ${costR.toStringAsFixed(2)} R per transaksi (masih asumsi seragam bawaan; swap, spread aktual broker, dan slippage variabel belum dihitung). Jam sesi dihitung dari jam lokal Tokyo, London, dan New York; perubahan DST London/New York diperhitungkan dari timestamp UTC. Wajib uji out-of-sample dan forward test.',
   };
 }
 

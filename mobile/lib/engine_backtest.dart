@@ -571,7 +571,7 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     }
     passes[entry] = byMode;
     final bySession = <String, dynamic>{};
-    for (final name in const ['ASIA 00-07', 'LONDON 07-13', 'OVERLAP 13-16', 'NY 16-20', 'MALAM 20-24']) {
+    for (final name in const ['ASIA', 'LONDON', 'OVERLAP', 'NY', 'MALAM']) {
       final subset = byMode['BE']!.where((x) => x['session'] == name).toList();
       if (subset.isNotEmpty) bySession[name] = _stats(subset);
     }

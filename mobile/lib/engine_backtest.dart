@@ -683,6 +683,77 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     }
   }
 
+  // Walk-forward terpisah untuk setiap sesi. Seleksi kandidat hanya memakai
+  // transaksi pada sesi yang sedang diuji; OOS juga difilter berdasarkan waktu
+  // entry aktual. Dengan demikian hasil sesi tidak tercampur dengan sesi lain.
+  final sessionWalkForward = <Map<String, dynamic>>[];
+  for (final sessionName in sessionNames) {
+    if (foldSize < 100 || initialTrain < 800) break;
+    for (var fold = 0; fold < 5; fold++) {
+      final testStart = initialTrain + fold * foldSize;
+      final testEnd = fold == 4 ? m15.length : math.min(m15.length, testStart + foldSize);
+      if (testEnd - testStart < 100) continue;
+      final trainCandles = m15.sublist(0, testStart);
+      final trainHours = _hourly(trainCandles);
+      Map<String, dynamic>? chosen;
+      Map<String, dynamic>? chosenStats;
+      var chosenScore = double.negativeInfinity;
+      for (final filter in validationFilters) {
+        for (final entry in const ['limit', 'confirm']) {
+          final rows = _runPass(
+            trainCandles, trainHours, entry == 'confirm', costR, 'BE',
+            qualityFilter: filter,
+            sessionFilter: sessionName,
+          );
+          final stats = _stats(rows);
+          final score = _selectionScore(stats);
+          if (score > chosenScore) {
+            chosenScore = score;
+            chosen = {'filter': filter, 'entry': entry};
+            chosenStats = stats;
+          }
+        }
+      }
+      final testCandles = m15.sublist(0, testEnd);
+      final testHours = _hourly(testCandles);
+      final baselineRows = _runPass(
+        testCandles, testHours, false, costR, 'BE',
+        qualityFilter: 'BASE', sessionFilter: sessionName,
+        startAt: testStart,
+      );
+      if (chosen == null || chosenStats == null) {
+        sessionWalkForward.add({
+          'session': sessionName,
+          'fold': fold + 1,
+          'selected': 'Tidak ada kandidat IS yang memenuhi syarat',
+          'in_sample': null,
+          'out_of_sample': _stats(baselineRows),
+          'baseline_out_of_sample': _stats(baselineRows),
+          'selection_passed': false,
+        });
+        continue;
+      }
+      final selectedRows = _runPass(
+        testCandles, testHours, chosen['entry'] == 'confirm', costR, 'BE',
+        qualityFilter: chosen['filter'] as String,
+        sessionFilter: sessionName,
+        startAt: testStart,
+      );
+      sessionWalkForward.add({
+        'session': sessionName,
+        'fold': fold + 1,
+        'selected': '${_qualityLabels[chosen['filter']]} · ${chosen['entry'] == 'limit' ? 'Limit' : 'Konfirmasi 15M'}',
+        'selected_filter': chosen['filter'],
+        'selected_entry': chosen['entry'],
+        'selection_score': _round(chosenScore, 4),
+        'in_sample': chosenStats,
+        'out_of_sample': _stats(selectedRows),
+        'baseline_out_of_sample': _stats(baselineRows),
+        'selection_passed': true,
+      });
+    }
+  }
+
   for (final filter in validationFilters) {
     for (final entry in const ['limit', 'confirm']) {
       final isRows = _runPass(
@@ -807,13 +878,15 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     'validation_matrix': validationMatrix,
     'walk_forward_folds': walkForward,
     'walk_forward_folds_expected': 5,
+    'session_walk_forward_folds': sessionWalkForward,
+    'session_walk_forward_folds_expected': 25,
     'sessions': sessions,
     'session_matrix': sessionMatrix,
     'session_validation_matrix': sessionValidationMatrix,
     'best': '$best (peringkat dari seluruh periode; gunakan validasi IS/OOS sebelum memilih strategi)',
     'trades': limitTrades.length > 100 ? limitTrades.sublist(limitTrades.length - 100) : limitTrades,
     'disclaimer':
-        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter tunggal, enam kombinasi pasangan, gabungan seluruh filter, dan filter sesi diuji secara terpisah. Validasi kronologis 70/30 dan expanding walk-forward lima fold; kandidat dipilih dari train dengan skor gabungan net R, drawdown, PF, dan reliabilitas sampel; OOS memakai data sebelum batas hanya sebagai warm-up dan hanya membuka transaksi setelah batas. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. OB yang sudah dimitigasi dibuang; FVG hanya memakai candle formasi yang sudah selesai dan zona yang belum full-fill. Limit gap memakai open jika lebih baik dan dilewati jika open sudah menembus SL. Eksekusi gap pada stop/target menggunakan open candle; slippage tambahan belum dimodelkan. Biaya ${costR.toStringAsFixed(2)} R per transaksi (masih asumsi seragam bawaan; swap, spread aktual broker, dan slippage variabel belum dihitung). Jam sesi dihitung dari jam lokal Tokyo, London, dan New York; perubahan DST London/New York diperhitungkan dari timestamp UTC. Wajib uji out-of-sample dan forward test.',
+        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter tunggal, enam kombinasi pasangan, gabungan seluruh filter, dan filter sesi diuji secara terpisah. Validasi kronologis 70/30 dan expanding walk-forward lima fold global dan lima fold terpisah untuk setiap sesi; kandidat sesi dipilih hanya dari transaksi sesi tersebut menggunakan skor gabungan net R, drawdown, PF, dan reliabilitas sampel; OOS memakai data sebelum batas hanya sebagai warm-up dan hanya membuka transaksi setelah batas. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. OB yang sudah dimitigasi dibuang; FVG hanya memakai candle formasi yang sudah selesai dan zona yang belum full-fill. Limit gap memakai open jika lebih baik dan dilewati jika open sudah menembus SL. Eksekusi gap pada stop/target menggunakan open candle; slippage tambahan belum dimodelkan. Biaya ${costR.toStringAsFixed(2)} R per transaksi (masih asumsi seragam bawaan; swap, spread aktual broker, dan slippage variabel belum dihitung). Jam sesi dihitung dari jam lokal Tokyo, London, dan New York; perubahan DST London/New York diperhitungkan dari timestamp UTC. Wajib uji out-of-sample dan forward test.',
   };
 }
 

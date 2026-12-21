@@ -42,6 +42,25 @@ String _validationLines(dynamic matrix) {
   }).join('\n\n');
 }
 
+String _sessionWalkForwardLines(dynamic matrix) {
+  if (matrix is! List || matrix.isEmpty) return 'Belum ada hasil walk-forward per sesi.';
+  const order = ['ASIA', 'LONDON', 'OVERLAP', 'NY', 'MALAM'];
+  final groups = <String>[];
+  for (final session in order) {
+    final rows = matrix.where((r) => r is Map && r['session'] == session).toList();
+    if (rows.isEmpty) continue;
+    final lines = rows.map((r) {
+      final isStats = r['in_sample'] is Map ? r['in_sample'] as Map : const {};
+      final oos = r['out_of_sample'] is Map ? r['out_of_sample'] as Map : const {};
+      final baseline = r['baseline_out_of_sample'] is Map ? r['baseline_out_of_sample'] as Map : const {};
+      final selected = r['selection_passed'] == true ? '${r['selected']}' : 'Tidak lolos seleksi IS; baseline dilaporkan';
+      return 'F${r['fold']}: $selected\nIS: ${isStats['total'] ?? 0} trx · PF ${isStats['profit_factor'] ?? '—'} · Net ${isStats['net_r'] ?? 0} R\nOOS terpilih: ${oos['total'] ?? 0} trx · PF ${oos['profit_factor'] ?? '—'} · Net ${oos['net_r'] ?? 0} R · DD ${oos['max_dd'] ?? 0} R\nOOS baseline: ${baseline['total'] ?? 0} trx · PF ${baseline['profit_factor'] ?? '—'} · Net ${baseline['net_r'] ?? 0} R';
+    }).join('\n\n');
+    groups.add('$session\n$lines');
+  }
+  return groups.isEmpty ? 'Belum ada hasil walk-forward per sesi.' : groups.join('\n\n');
+}
+
 String _sessionValidationLines(dynamic matrix, String entry) {
   if (matrix is! List || matrix.isEmpty) return 'Belum ada hasil validasi sesi.';
   return matrix.where((r) => r is Map && r['entry'] == entry).map((r) {
@@ -428,6 +447,7 @@ class _HomePageState extends State<HomePage> {
                   _InfoCard(title: 'OPTIMASI SESI · ENTRY KONFIRMASI', value: 'Filter sesi + TP1 50% / BE / TP2', subtitle: _sessionMatrixLines(backtest!['session_matrix'], 'confirm'), valueSize: 13),
                   _InfoCard(title: 'VALIDASI SESI IS/OOS · ENTRY LIMIT', value: '70% data awal / 30% data akhir', subtitle: _sessionValidationLines(backtest!['session_validation_matrix'], 'limit'), valueSize: 12),
                   _InfoCard(title: 'VALIDASI SESI IS/OOS · ENTRY KONFIRMASI', value: '70% data awal / 30% data akhir', subtitle: _sessionValidationLines(backtest!['session_validation_matrix'], 'confirm'), valueSize: 12),
+                  _InfoCard(title: 'WALK-FORWARD 5 FOLD · PER SESI', value: 'Seleksi IS dan pengujian OOS terpisah untuk setiap sesi', subtitle: _sessionWalkForwardLines(backtest!['session_walk_forward_folds']), valueSize: 12),
                 ],
                 _InfoCard(title: 'CATATAN', value: 'Backtest teknikal', subtitle: '${backtest!['disclaimer']}', valueSize: 15),
                 const Text('TRANSAKSI TERAKHIR', style: TextStyle(color: accent, fontWeight: FontWeight.bold)),

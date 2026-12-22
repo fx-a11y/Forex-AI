@@ -511,8 +511,10 @@ double _selectionScore(Map<String, dynamic> stats) {
   final net = (stats['net_r'] as num?)?.toDouble() ?? 0.0;
   final pf = _pfValue(stats['profit_factor']);
   final dd = (stats['max_dd'] as num?)?.toDouble() ?? 0.0;
-  if (n < 20 || net <= 0 || pf <= 1.0) return double.negativeInfinity;
-  final sampleReliability = n / (n + 30.0);
+  if (n < 8 || net <= 0 || pf <= 1.0) return double.negativeInfinity;
+  // Delapan transaksi hanya ambang seleksi eksploratif; penalti sampel tetap
+  // besar dan hasilnya tidak boleh dianggap bukti statistik yang kuat.
+  final sampleReliability = n / (n + 40.0);
   final pfQuality = math.min(pf, 3.0);
   return (net / (1.0 + dd)) * sampleReliability * math.sqrt(pfQuality);
 }
@@ -706,6 +708,8 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
       final trainHours = _hourly(trainCandles);
       Map<String, dynamic>? chosen;
       Map<String, dynamic>? chosenStats;
+      Map<String, dynamic>? bestObservedStats;
+      var bestObservedNet = double.negativeInfinity;
       var chosenScore = double.negativeInfinity;
       for (final filter in validationFilters) {
         for (final entry in const ['limit', 'confirm']) {
@@ -715,6 +719,11 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
             sessionFilter: sessionName,
           );
           final stats = _stats(rows);
+          final observedNet = (stats['net_r'] as num?)?.toDouble() ?? double.negativeInfinity;
+          if (observedNet > bestObservedNet) {
+            bestObservedNet = observedNet;
+            bestObservedStats = stats;
+          }
           final score = _selectionScore(stats);
           if (score > chosenScore) {
             chosenScore = score;
@@ -735,10 +744,13 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
           'session': sessionName,
           'fold': fold + 1,
           'selected': 'Tidak ada kandidat IS yang memenuhi syarat',
-          'in_sample': null,
+          // Tampilkan kandidat IS terbaik yang benar-benar terukur, bukan
+          // angka nol yang memberi kesan tidak ada transaksi sama sekali.
+          'in_sample': bestObservedStats ?? _stats(<Map<String, dynamic>>[]),
           'out_of_sample': _stats(baselineRows),
           'baseline_out_of_sample': _stats(baselineRows),
           'selection_passed': false,
+          'selection_reason': 'Tidak ada kandidat dengan minimal 8 transaksi, Net R positif, dan PF > 1.0',
         });
         continue;
       }

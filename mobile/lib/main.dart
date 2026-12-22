@@ -53,8 +53,9 @@ String _sessionWalkForwardLines(dynamic matrix) {
       final isStats = r['in_sample'] is Map ? r['in_sample'] as Map : const {};
       final oos = r['out_of_sample'] is Map ? r['out_of_sample'] as Map : const {};
       final baseline = r['baseline_out_of_sample'] is Map ? r['baseline_out_of_sample'] as Map : const {};
-      final selected = r['selection_passed'] == true ? '${r['selected']}' : 'Tidak lolos seleksi IS; baseline dilaporkan';
-      return 'F${r['fold']}: $selected\nIS: ${isStats['total'] ?? 0} trx · PF ${isStats['profit_factor'] ?? '—'} · Net ${isStats['net_r'] ?? 0} R\nOOS terpilih: ${oos['total'] ?? 0} trx · PF ${oos['profit_factor'] ?? '—'} · Net ${oos['net_r'] ?? 0} R · DD ${oos['max_dd'] ?? 0} R\nOOS baseline: ${baseline['total'] ?? 0} trx · PF ${baseline['profit_factor'] ?? '—'} · Net ${baseline['net_r'] ?? 0} R';
+      final selected = r['selection_passed'] == true ? '${r['selected']}' : 'Tidak lolos seleksi IS; baseline OOS dilaporkan';
+      final reason = r['selection_passed'] == true ? '' : '\nCatatan: kandidat IS terbaik tetap ditampilkan; syarat seleksi minimal 8 trx, Net positif, PF > 1.';
+      return 'F${r['fold']}: $selected\nIS kandidat terbaik: ${isStats['total'] ?? 0} trx · PF ${isStats['profit_factor'] ?? '—'} · Net ${isStats['net_r'] ?? 0} R\nOOS terpilih/baseline: ${oos['total'] ?? 0} trx · PF ${oos['profit_factor'] ?? '—'} · Net ${oos['net_r'] ?? 0} R · DD ${oos['max_dd'] ?? 0} R\nOOS baseline: ${baseline['total'] ?? 0} trx · PF ${baseline['profit_factor'] ?? '—'} · Net ${baseline['net_r'] ?? 0} R$reason';
     }).join('\n\n');
     groups.add('$session\n$lines');
   }

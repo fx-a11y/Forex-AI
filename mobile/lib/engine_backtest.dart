@@ -301,6 +301,7 @@ bool _passesQualityFilter(String filter, TradePlan plan, List<Candle> m15w) {
 /// Satu putaran backtest berjalan maju. [confirm] false = order limit di tengah zona;
 /// true = tunggu harga menyentuh zona lalu masuk di penutupan candle 15M yang menunjukkan reaksi
 /// (bullish menutup di atas tengah zona untuk BUY, kebalikannya untuk SELL, maksimal 8 candle).
+/// Setup dibatalkan jika TP1 dan pemicu entry terjadi dalam candle yang sama karena urutannya tidak diketahui.
 /// Setiap transaksi dihitung untuk lima cara manajemen posisi sekaligus.
 List<Map<String, dynamic>> _runPass(
   List<Candle> m15,
@@ -355,6 +356,11 @@ List<Map<String, dynamic>> _runPass(
     if (!confirm) {
       for (var j = t + 1; j <= expire; j++) {
         final b = m15[j];
+        // OHLC tidak dapat memastikan apakah TP1 terjadi sebelum limit tersentuh.
+        // Jika keduanya terjadi pada candle yang sama, batalkan setup secara
+        // konservatif; jangan mengasumsikan order limit terisi lebih dahulu.
+        final targetBeforeOrSameCandle = isBuy ? b.high >= p.tp1 : b.low <= p.tp1;
+        if (targetBeforeOrSameCandle) break;
         final touched = isBuy ? b.low <= mid : b.high >= mid;
         if (touched) {
           // Limit order yang dilewati gap memperoleh harga open yang lebih baik.
@@ -396,6 +402,9 @@ List<Map<String, dynamic>> _runPass(
       for (var k = touch; k <= lastK; k++) {
         final b = m15[k];
         if (isBuy ? b.low <= p.stopLoss : b.high >= p.stopLoss) break;
+        // Konfirmasi tidak sah bila TP1 sudah tersentuh sebelum entry pada
+        // penutupan candle yang sama. OHLC tidak memberi urutan intrabar.
+        if (isBuy ? b.high >= p.tp1 : b.low <= p.tp1) break;
         final reacted = isBuy ? (b.close > b.open && b.close > mid) : (b.close < b.open && b.close < mid);
         if (reacted) {
           conf = k;

@@ -302,6 +302,7 @@ bool _passesQualityFilter(String filter, TradePlan plan, List<Candle> m15w) {
 /// true = tunggu harga menyentuh zona lalu masuk di penutupan candle 15M yang menunjukkan reaksi
 /// (bullish menutup di atas tengah zona untuk BUY, kebalikannya untuk SELL, maksimal 8 candle).
 /// Setup dibatalkan jika TP1 dan pemicu entry terjadi dalam candle yang sama karena urutannya tidak diketahui.
+/// Semua entry wajib memiliki RR TP1 minimal 1.2 dihitung dari harga fill aktual.
 /// Setiap transaksi dihitung untuk lima cara manajemen posisi sekaligus.
 List<Map<String, dynamic>> _runPass(
   List<Candle> m15,
@@ -432,12 +433,14 @@ List<Map<String, dynamic>> _runPass(
       t += 2;
       continue;
     }
-    if (confirm) {
-      final rr1c = (isBuy ? p.tp1 - entry : entry - p.tp1) / risk;
-      if (rr1c < 1.2) {
-        t += 2;
-        continue;
-      }
+    // Audit 3I.1: ukur reward/risk dari harga fill aktual untuk KEDUA
+    // jenis entry. Limit dapat terisi pada harga yang memburuk/lebih baik,
+    // sedangkan konfirmasi sering masuk setelah harga menjauh dari zona.
+    // Menilai RR dari titik tengah zona saja dapat melebih-lebihkan kualitas.
+    final rrAtFill = (isBuy ? p.tp1 - entry : entry - p.tp1) / risk;
+    if (!rrAtFill.isFinite || rrAtFill < 1.2) {
+      t = math.max(fillIdx + 1, t + 2);
+      continue;
     }
 
     final sign = isBuy ? 1.0 : -1.0;
@@ -471,6 +474,10 @@ List<Map<String, dynamic>> _runPass(
       'exit_reason': selectedSim.exitReason,
       'stop_loss': _round(p.stopLoss, 5),
       'take_profit': _round(p.tp1, 5),
+      // Metadata untuk audit kualitas entry; tidak dipakai untuk memilih hasil.
+      'rr1_at_fill': _round(rrAtFill, 3),
+      'zone_width': _round((p.entryHigh - p.entryLow).abs(), 5),
+      'entry_mid_deviation': _round((entry - mid).abs(), 5),
       'result': p.zoneKind,
       'r_multiple': _round(selectedR - costR, 3),
       'status': selectedSim.openAtEnd ? 'OPEN' : 'CLOSED',

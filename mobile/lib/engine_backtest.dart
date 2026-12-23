@@ -4,6 +4,15 @@ import 'api_clients.dart' show ApiException;
 import 'indicators.dart';
 import 'levels.dart';
 
+class _Signal {
+  final TradePlan plan;
+  final Map<String, bool> passes;
+  final double atrRatio;
+  const _Signal(this.plan, this.passes, this.atrRatio);
+}
+
+final _signals = <int, _Signal?>{};
+
 class _Hour {
   final Candle bar;
   final int endIdx;
@@ -155,6 +164,34 @@ Map<String, dynamic> _stats(List<Map<String, dynamic>> trades) {
   };
 }
 
+/// Biaya pulang-pergi (spread + slippage) dalam satuan harga. ASUMSI:
+/// sesuaikan dengan akun broker Anda.
+const _costByPair = <String, double>{
+  'XAUUSD': 0.30, 'USDJPY': 0.012, 'EURUSD': 0.00010, 'GBPUSD': 0.00013,
+};
+var _costPrice = 0.0; // diisi per isolate oleh runEngineBacktest
+
+String _verdict(Map<String, dynamic> s) {
+  if ((s['closed_total'] as int) < 30) return 'SAMPEL KURANG';
+  final net = s['net_r'] as double;
+  return _pfValue(s['profit_factor']) >= 1.5 && net > 0 ? 'LAYAK DIUJI LANJUT' : 'TOLAK';
+}
+
+Map<String, dynamic> _lossAnalysis(List<Map<String, dynamic>> trades) {
+  final closed = trades.where((t) => t['status'] != 'OPEN').toList();
+  Map<String, dynamic> group(String key) {
+    final names = closed.map((t) => '${t[key]}').toSet().toList()..sort();
+    return {for (final n in names) n: _stats(closed.where((t) => '${t[key]}' == n).toList())};
+  }
+  return {
+    'Arah': group('direction'),
+    'Sesi': group('session'),
+    'Volatilitas': group('volatility'),
+    'Zona': group('result'),
+    'Cara keluar': group('exit_reason'),
+  };
+}
+
 class _Sim {
   final double r;
   final int idx;
@@ -182,8 +219,9 @@ _Sim _simulate(
   List<double> targets,
   List<double> weights,
   bool moveBe,
-  bool skipTargetsFirst,
-) {
+  bool skipTargetsFirst, {
+  bool legacy = false,
+}) {
   var sl = sl0;
   var realized = 0.0;
   var remaining = 1.0;
@@ -213,7 +251,13 @@ _Sim _simulate(
       // dikreditkan. Ini mencegah hasil optimistis akibat asumsi urutan harga.
       final beAlsoHit = moveBe && next == 0 &&
           (isBuy ? b.low <= entry : b.high >= entry);
-      if (beAlsoHit) return _Sim(realized, j, exitPrice: entry, exitReason: 'AMBIGUOUS_TP1_BE');
+      // BE baru aktif SETELAH TP1, jadi TP1 pasti terisi (SL awal tidak
+      // tersentuh). Skenario konservatif: sisa posisi keluar di entry.
+      if (beAlsoHit) {
+        if (legacy) return _Sim(realized, j, exitPrice: entry, exitReason: 'AMBIGUOUS_TP1_BE');
+        final partR = weights[0] * (isBuy ? tgt - entry : entry - tgt) / risk;
+        return _Sim(realized + partR, j, exitPrice: entry, exitReason: 'TP1_THEN_BE');
+      }
 
       // Target limit dapat memperoleh harga open yang lebih baik jika pasar
       // gap melewati target. Jika hanya wick menyentuh, gunakan harga target.
@@ -313,11 +357,13 @@ List<Map<String, dynamic>> _runPass(
   String qualityFilter = 'BASE',
   String? sessionFilter,
   int startAt = 400,
+  int? entryEnd,
+  bool legacy = false,
 }) {
   final trades = <Map<String, dynamic>>[];
   var hp = 0;
   var t = math.max(400, startAt);
-  while (t < m15.length - 20) {
+  while (t < math.min(m15.length - 20, entryEnd ?? m15.length)) {
     // Candle 15M bertimestamp pada waktu pembukaan. Karena itu, candle 1H
     // yang memuat candle 15M saat ini belum selesai dan tidak boleh dipakai.
     // Hanya masukkan bucket 1H setelah ada candle 15M dari jam berikutnya.
@@ -328,23 +374,29 @@ List<Map<String, dynamic>> _runPass(
       t += 2;
       continue;
     }
-    final h1w = <Candle>[for (var k = math.max(0, hp - 300); k < hp; k++) hours[k].bar];
-    final m15w = m15.sublist(t - 299, t + 1);
-    final dir = decideDirection(structureBias(h1w), emaTrend(h1w), emaTrend(m15w));
-    if (dir == null) {
+    // Sinyal hanya bergantung pada candle sampai [t], jadi aman di-cache
+    // dan dipakai ulang oleh semua kombinasi serta fold.
+    final sig = _signals.putIfAbsent(t, () {
+      final h1w = <Candle>[for (var k = math.max(0, hp - 300); k < hp; k++) hours[k].bar];
+      final m15w = m15.sublist(t - 299, t + 1);
+      final dir = decideDirection(structureBias(h1w), emaTrend(h1w), emaTrend(m15w));
+      if (dir == null) return null;
+      final plan = buildPlan(dir, m15w, h1w, m15[t].close).plan;
+      if (plan == null) return null;
+      final atrs = atrSeries(m15w).where((v) => !v.isNaN).toList();
+      final recent = atrs.sublist(math.max(0, atrs.length - 100));
+      return _Signal(
+        plan,
+        {for (final f in _qualityLabels.keys) f: _passesQualityFilter(f, plan, m15w)},
+        atrs.last / (recent.reduce((a, b) => a + b) / recent.length),
+      );
+    });
+    if (sig == null || !sig.passes[qualityFilter]!) {
       t += 2;
       continue;
     }
-    final plan = buildPlan(dir, m15w, h1w, m15[t].close).plan;
-    if (plan == null) {
-      t += 2;
-      continue;
-    }
+    final plan = sig.plan;
     final p = plan;
-    if (!_passesQualityFilter(qualityFilter, p, m15w)) {
-      t += 2;
-      continue;
-    }
     final isBuy = p.direction == 'BUY';
     final mid = (p.entryLow + p.entryHigh) / 2;
     final expire = math.min(m15.length - 1, t + 48);
@@ -353,6 +405,8 @@ List<Map<String, dynamic>> _runPass(
     var startIdx = 0;
     var skipFirst = true;
     var fillIdx = -1;
+    // Candle saat order berakhir. Order baru tidak boleh dibuat sebelum itu.
+    var done = expire;
 
     if (!confirm) {
       for (var j = t + 1; j <= expire; j++) {
@@ -361,7 +415,10 @@ List<Map<String, dynamic>> _runPass(
         // Jika keduanya terjadi pada candle yang sama, batalkan setup secara
         // konservatif; jangan mengasumsikan order limit terisi lebih dahulu.
         final targetBeforeOrSameCandle = isBuy ? b.high >= p.tp1 : b.low <= p.tp1;
-        if (targetBeforeOrSameCandle) break;
+        if (targetBeforeOrSameCandle) {
+          done = j;
+          break;
+        }
         final touched = isBuy ? b.low <= mid : b.high >= mid;
         if (touched) {
           // Limit order yang dilewati gap memperoleh harga open yang lebih baik.
@@ -370,7 +427,10 @@ List<Map<String, dynamic>> _runPass(
           final gappedThroughStop = isBuy
               ? b.open <= p.stopLoss
               : b.open >= p.stopLoss;
-          if (gappedThroughStop) break;
+          if (gappedThroughStop) {
+            done = j;
+            break;
+          }
           entry = isBuy
               ? (b.open < mid ? b.open : mid)
               : (b.open > mid ? b.open : mid);
@@ -380,7 +440,7 @@ List<Map<String, dynamic>> _runPass(
         if (isBuy ? b.high >= p.tp1 : b.low <= p.tp1) break;
       }
       if (fillIdx < 0) {
-        t += 2;
+        t = legacy ? t + 2 : math.max(done + 1, t + 2);
         continue;
       }
       startIdx = fillIdx;
@@ -392,15 +452,20 @@ List<Map<String, dynamic>> _runPass(
           touch = j;
           break;
         }
-        if (isBuy ? b.high >= p.tp1 : b.low <= p.tp1) break;
+        if (isBuy ? b.high >= p.tp1 : b.low <= p.tp1) {
+          done = j;
+          break;
+        }
       }
       if (touch < 0) {
-        t += 2;
+        t = legacy ? t + 2 : math.max(done + 1, t + 2);
         continue;
       }
       var conf = -1;
       final lastK = math.min(m15.length - 2, touch + 8);
+      done = lastK;
       for (var k = touch; k <= lastK; k++) {
+        done = k;
         final b = m15[k];
         if (isBuy ? b.low <= p.stopLoss : b.high >= p.stopLoss) break;
         // Konfirmasi tidak sah bila TP1 sudah tersentuh sebelum entry pada
@@ -413,7 +478,7 @@ List<Map<String, dynamic>> _runPass(
         }
       }
       if (conf < 0) {
-        t += 2;
+        t = legacy ? t + 2 : math.max(done + 1, t + 2);
         continue;
       }
       entry = m15[conf].close;
@@ -422,8 +487,11 @@ List<Map<String, dynamic>> _runPass(
       fillIdx = conf;
     }
 
+    if (entryEnd != null && fillIdx >= entryEnd) break;
+    final execIdx = (!legacy && confirm) ? startIdx : fillIdx;
+
     // Filter sesi diterapkan berdasarkan waktu entry aktual, bukan waktu sinyal.
-    if (sessionFilter != null && _sessionOf(m15[fillIdx].time) != sessionFilter) {
+    if (sessionFilter != null && _sessionOf(m15[execIdx].time) != sessionFilter) {
       t = math.max(fillIdx + 1, t + 2);
       continue;
     }
@@ -443,9 +511,11 @@ List<Map<String, dynamic>> _runPass(
       continue;
     }
 
+    final cost = legacy ? costR : _costPrice / risk;
+    final ratio = sig.atrRatio;
     final sign = isBuy ? 1.0 : -1.0;
     _Sim sim(List<double> tg, List<double> w, bool be) =>
-        _simulate(m15, startIdx, isBuy, entry, p.stopLoss, risk, tg, w, be, skipFirst);
+        _simulate(m15, startIdx, isBuy, entry, p.stopLoss, risk, tg, w, be, skipFirst, legacy: legacy);
     final base = sim([p.tp1, p.tp2], [0.5, 0.5], true);
     final noBe = sim([p.tp1, p.tp2], [0.5, 0.5], false);
     final t15 = sim([entry + sign * 1.5 * risk], [1.0], false);
@@ -479,21 +549,22 @@ List<Map<String, dynamic>> _runPass(
       'zone_width': _round((p.entryHigh - p.entryLow).abs(), 5),
       'entry_mid_deviation': _round((entry - mid).abs(), 5),
       'result': p.zoneKind,
-      'r_multiple': _round(selectedR - costR, 3),
+      'r_multiple': _round(selectedR - cost, 3),
       'status': selectedSim.openAtEnd ? 'OPEN' : 'CLOSED',
       'modes': <String, double>{
-        'BE': base.r - costR,
-        'NOBE': noBe.r - costR,
-        'T15': t15.r - costR,
-        'T2': t2.r - costR,
-        'TP1': tp1Only.r - costR,
+        'BE': base.r - cost,
+        'NOBE': noBe.r - cost,
+        'T15': t15.r - cost,
+        'T2': t2.r - cost,
+        'TP1': tp1Only.r - cost,
       },
-      'entry_time': m15[fillIdx].time,
+      'volatility': ratio < 0.8 ? 'RENDAH' : (ratio > 1.2 ? 'TINGGI' : 'NORMAL'),
+      'entry_time': m15[execIdx].time,
       'entry_fill_type': confirm ? 'CONFIRM_CLOSE' :
           (entry == mid ? 'LIMIT_ZONE' : 'LIMIT_GAP_PRICE_IMPROVEMENT'),
       'exit_time': m15[selectedSim.idx].time,
-      'in_session': _inSession(m15[fillIdx].time),
-      'session': _sessionOf(m15[fillIdx].time),
+      'in_session': _inSession(m15[execIdx].time),
+      'session': _sessionOf(m15[execIdx].time),
       'discount': p.discount,
     });
     t = math.max(selectedSim.idx + 1, t + 2);
@@ -571,6 +642,9 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
   if (!costR.isFinite || costR < 0) {
     throw ApiException('Asumsi biaya transaksi tidak valid.');
   }
+  _costPrice = _costByPair[pair.replaceAll('/', '').toUpperCase()] ??
+      (throw ApiException('Asumsi biaya untuk $pair belum ada.'));
+  _signals.clear();
   final hours = _hourly(m15);
   final matrix = <Map<String, dynamic>>[];
   final sessions = <String, dynamic>{};
@@ -646,6 +720,8 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
   // Kandidat dipilih hanya dari train menggunakan skor gabungan net R,
   // drawdown, PF dan reliabilitas sampel; bukan PF tertinggi semata.
   final walkForward = <Map<String, dynamic>>[];
+  final wfTrades = <Map<String, dynamic>>[];
+  final wfSessionTrades = <String, List<Map<String, dynamic>>>{};
   final foldSize = (m15.length * 0.10).floor();
   final initialTrain = m15.length - (foldSize * 5);
   if (foldSize >= 100 && initialTrain >= 800) {
@@ -670,22 +746,21 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
           }
         }
       }
-      final foldCandles = m15.sublist(0, testEnd);
-      final foldHours = _hourly(foldCandles);
-      final baselineRows = _runPass(foldCandles, foldHours, false, costR, 'BE', qualityFilter: 'BASE', startAt: testStart);
+      final baselineRows = _runPass(m15, hours, false, costR, 'BE', startAt: testStart, entryEnd: testEnd);
       if (chosen == null || chosenStats == null) {
         walkForward.add({
           'fold': fold + 1,
           'train_candles': testStart,
           'test_candles': testEnd - testStart,
-          'selected': 'Tidak ada kandidat IS yang memenuhi syarat (minimal 20 transaksi, PF > 1, net positif)',
+          'selected': 'Tidak trading (tidak ada kandidat IS: minimal 8 transaksi, PF > 1, net positif)',
           'in_sample': null,
-          'out_of_sample': _stats(baselineRows),
+          'out_of_sample': _stats(<Map<String, dynamic>>[]),
           'baseline_out_of_sample': _stats(baselineRows),
         });
         continue;
       }
-      final selectedRows = _runPass(foldCandles, foldHours, chosen['entry'] == 'confirm', costR, 'BE', qualityFilter: chosen['filter'] as String, startAt: testStart);
+      final selectedRows = _runPass(m15, hours, chosen['entry'] == 'confirm', costR, 'BE', qualityFilter: chosen['filter'] as String, startAt: testStart, entryEnd: testEnd);
+      wfTrades.addAll(selectedRows);
       walkForward.add({
         'fold': fold + 1,
         'train_candles': testStart,
@@ -739,12 +814,10 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
           }
         }
       }
-      final testCandles = m15.sublist(0, testEnd);
-      final testHours = _hourly(testCandles);
       final baselineRows = _runPass(
-        testCandles, testHours, false, costR, 'BE',
-        qualityFilter: 'BASE', sessionFilter: sessionName,
-        startAt: testStart,
+        m15, hours, false, costR, 'BE',
+        sessionFilter: sessionName,
+        startAt: testStart, entryEnd: testEnd,
       );
       if (chosen == null || chosenStats == null) {
         sessionWalkForward.add({
@@ -754,7 +827,7 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
           // Tampilkan kandidat IS terbaik yang benar-benar terukur, bukan
           // angka nol yang memberi kesan tidak ada transaksi sama sekali.
           'in_sample': bestObservedStats ?? _stats(<Map<String, dynamic>>[]),
-          'out_of_sample': _stats(baselineRows),
+          'out_of_sample': _stats(<Map<String, dynamic>>[]),
           'baseline_out_of_sample': _stats(baselineRows),
           'selection_passed': false,
           'selection_reason': 'Tidak ada kandidat dengan minimal 8 transaksi, Net R positif, dan PF > 1.0',
@@ -762,11 +835,12 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
         continue;
       }
       final selectedRows = _runPass(
-        testCandles, testHours, chosen['entry'] == 'confirm', costR, 'BE',
+        m15, hours, chosen['entry'] == 'confirm', costR, 'BE',
         qualityFilter: chosen['filter'] as String,
         sessionFilter: sessionName,
-        startAt: testStart,
+        startAt: testStart, entryEnd: testEnd,
       );
+      (wfSessionTrades[sessionName] ??= []).addAll(selectedRows);
       sessionWalkForward.add({
         'session': sessionName,
         'fold': fold + 1,
@@ -807,6 +881,7 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
         'label': '${_qualityLabels[filter] ?? 'Baseline'} · ${entry == 'limit' ? 'Limit' : 'Konfirmasi 15M'}',
         'in_sample': _stats(isRows),
         'out_of_sample': _stats(oosRows),
+        'verdict': _verdict(_stats(oosRows)),
       });
     }
   }
@@ -838,23 +913,6 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
   // Baseline results shown on the main summary remain limit + TP1/BE/TP2.
   final limitTrades = passes['limit']!['BE']!;
 
-  var best = 'Belum ada kombinasi dengan minimal 15 transaksi.';
-  Map<String, dynamic>? top;
-  for (final r in matrix) {
-    if ((r['total'] as int) < 15) continue;
-    if (top == null ||
-        _pfValue(r['profit_factor']) > _pfValue(top['profit_factor']) ||
-        (_pfValue(r['profit_factor']) == _pfValue(top['profit_factor']) && (r['net_r'] as double) > (top['net_r'] as double))) {
-      top = r;
-    }
-  }
-  if (top != null && _pfValue(top['profit_factor']) > 1.0 && (top['net_r'] as double) > 0) {
-    best = '${top['label']}: PF ${top['profit_factor'] ?? '—'}, net ${top['net_r']} R (${top['total']} transaksi)';
-  } else {
-    top = null;
-    best = 'Belum ada strategi yang lolos: kombinasi dengan minimal 15 transaksi belum menghasilkan PF > 1 dan net positif.';
-  }
-
   Map<String, dynamic>? bestQuality;
   for (final r in validationMatrix) {
     if (r['filter'] == 'BASE') continue;
@@ -877,8 +935,25 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
   final ses = _stats(limitTrades.where((x) => x['in_session'] == true).toList());
   final disc = _stats(limitTrades.where((x) => x['discount'] == true).toList());
   final prem = _stats(limitTrades.where((x) => x['discount'] != true).toList());
+  final wfAll = _stats(wfTrades);
+  final comparison = [
+    for (final e in const ['limit', 'confirm'])
+      {
+        'entry': e,
+        'before': _stats(_runPass(m15, hours, e == 'confirm', costR, 'BE', legacy: true)),
+        'after': _stats(passes[e]!['BE']!),
+        'loss': _lossAnalysis(passes[e]!['BE']!),
+      }
+  ];
   return {
     'status': 'success',
+    'comparison': comparison,
+    'walk_forward_total': wfAll,
+    'walk_forward_verdict': _verdict(wfAll),
+    'walk_forward_sessions_total': {
+      for (final x in wfSessionTrades.entries)
+        x.key: {..._stats(x.value), 'verdict': _verdict(_stats(x.value))}
+    },
     'pair': pair,
     'strategy': 'Mesin institusional (struktur 1H, FVG/OB, likuiditas); baseline: limit di zona, TP1 50% lalu BE, TP2',
     'interval': '15min',
@@ -896,7 +971,7 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     'strategy_assessment': (_pfValue(all['profit_factor']) > 1.0 && (all['net_r'] as double) > 0)
         ? 'BELUM TERVERIFIKASI: hasil baseline positif pada sampel ini; perlu uji out-of-sample.'
         : 'BELUM LAYAK: baseline belum menunjukkan profit factor di atas 1 dan net positif.',
-    'spread_cost_assumption': costR,
+    'spread_cost_assumption': '$_costPrice harga',
     'session': ses,
     'by_location': {'discount': disc, 'premium': prem},
     'matrix': matrix,
@@ -911,10 +986,10 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     'sessions': sessions,
     'session_matrix': sessionMatrix,
     'session_validation_matrix': sessionValidationMatrix,
-    'best': '$best (peringkat dari seluruh periode; gunakan validasi IS/OOS sebelum memilih strategi)',
+    'best': 'Walk-forward OOS: ${_verdict(wfAll)} · PF ${wfAll['profit_factor'] ?? '—'} · net ${wfAll['net_r']} R (${wfAll['closed_total']} trx)',
     'trades': limitTrades.length > 100 ? limitTrades.sublist(limitTrades.length - 100) : limitTrades,
     'disclaimer':
-        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter tunggal, enam kombinasi pasangan, gabungan seluruh filter, dan filter sesi diuji secara terpisah. Validasi kronologis 70/30 dan expanding walk-forward lima fold global dan lima fold terpisah untuk setiap sesi; kandidat sesi dipilih hanya dari transaksi sesi tersebut menggunakan skor gabungan net R, drawdown, PF, dan reliabilitas sampel; OOS memakai data sebelum batas hanya sebagai warm-up dan hanya membuka transaksi setelah batas. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. OB yang sudah dimitigasi dibuang; FVG hanya memakai candle formasi yang sudah selesai dan zona yang belum full-fill. Limit gap memakai open jika lebih baik dan dilewati jika open sudah menembus SL. Eksekusi gap pada stop/target menggunakan open candle; slippage tambahan belum dimodelkan. Biaya ${costR.toStringAsFixed(2)} R per transaksi (masih asumsi seragam bawaan; swap, spread aktual broker, dan slippage variabel belum dihitung). Jam sesi dihitung dari jam lokal Tokyo, London, dan New York; perubahan DST London/New York diperhitungkan dari timestamp UTC. Wajib uji out-of-sample dan forward test.',
+        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter tunggal, enam kombinasi pasangan, gabungan seluruh filter, dan filter sesi diuji secara terpisah. Validasi kronologis 70/30 dan expanding walk-forward lima fold global dan lima fold terpisah untuk setiap sesi; kandidat sesi dipilih hanya dari transaksi sesi tersebut menggunakan skor gabungan net R, drawdown, PF, dan reliabilitas sampel; OOS memakai data sebelum batas hanya sebagai warm-up dan hanya membuka transaksi setelah batas. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. OB yang sudah dimitigasi dibuang; FVG hanya memakai candle formasi yang sudah selesai dan zona yang belum full-fill. Limit gap memakai open jika lebih baik dan dilewati jika open sudah menembus SL. Eksekusi gap pada stop/target menggunakan open candle; slippage tambahan belum dimodelkan. Biaya per instrumen ${_costPrice} (satuan harga, asumsi), dibagi jarak SL; swap dan slippage variabel belum dihitung. Jam sesi dihitung dari jam lokal Tokyo, London, dan New York; perubahan DST London/New York diperhitungkan dari timestamp UTC. Wajib uji out-of-sample dan forward test.',
   };
 }
 

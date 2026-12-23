@@ -241,6 +241,10 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  String _short(dynamic s) => s is Map
+      ? '${s['closed_total']} trx · kalah ${s['losses']} · PF ${s['profit_factor'] ?? '—'} · net ${s['net_r']} R · DD ${s['max_dd']} R'
+      : '—';
+
   Future<void> _runBacktest() async {
     if (twelveKey.isEmpty) {
       _message('Isi Twelve Data API Key di menu Lainnya terlebih dahulu.');
@@ -256,7 +260,7 @@ class _HomePageState extends State<HomePage> {
       final client = TwelveDataClient(twelveKey);
       final Map<String, dynamic> result;
       if (backtestMethod == 'engine') {
-        final candles = await client.series(toSymbol(backtestPair), '15min', 5000);
+        final candles = await client.history15m(toSymbol(backtestPair));
         result = await runEngineBacktestIsolated(backtestPair, candles);
       } else {
         final candles = await client.series(toSymbol(backtestPair), backtestInterval, 1000);
@@ -436,8 +440,17 @@ class _HomePageState extends State<HomePage> {
                   _InfoCard(title: 'ZONA DISCOUNT', value: _wrPf((backtest!['by_location'] as Map)['discount']), subtitle: _detail((backtest!['by_location'] as Map)['discount']), valueSize: 16),
                   _InfoCard(title: 'ZONA EKUILIBRIUM / PREMIUM', value: _wrPf((backtest!['by_location'] as Map)['premium']), subtitle: _detail((backtest!['by_location'] as Map)['premium']), valueSize: 16),
                 ],
+                if (backtest!['comparison'] is List) ...[
+                  _InfoCard(title: 'WALK-FORWARD GABUNGAN (OOS)', value: '${backtest!['walk_forward_verdict']}', subtitle: _short(backtest!['walk_forward_total']), valueSize: 16),
+                  _InfoCard(title: 'WALK-FORWARD OOS PER SESI', value: 'Gabungan 5 fold', subtitle: (backtest!['walk_forward_sessions_total'] as Map).entries.map((e) => '${e.key}: ${(e.value as Map)['verdict']} · ${_short(e.value)}').join('\n'), valueSize: 14),
+                  _InfoCard(title: 'DAFTAR STRATEGI (OOS 30%)', value: 'Layak / tolak / sampel kurang', subtitle: (backtest!['validation_matrix'] as List).map((r) => '${r['verdict']} — ${r['label']}: ${_short(r['out_of_sample'])}').join('\n'), valueSize: 13),
+                  for (final c in backtest!['comparison'] as List) ...[
+                    _InfoCard(title: 'SEBELUM vs SESUDAH · ${c['entry']}', value: 'Baseline TP1/BE/TP2', subtitle: 'Sebelum: ${_short(c['before'])}\nSesudah: ${_short(c['after'])}', valueSize: 14),
+                    _InfoCard(title: 'ANALISIS KERUGIAN · ${c['entry']}', value: 'Per kelompok', subtitle: (c['loss'] as Map).entries.map((g) => '[${g.key}]\n${(g.value as Map).entries.map((e) => '${e.key}: ${_short(e.value)}').join('\n')}').join('\n'), valueSize: 14),
+                  ],
+                ],
                 if (backtest!['matrix'] is List) ...[
-                  _InfoCard(title: 'KOMBINASI TERBAIK', value: '${backtest!['best']}', subtitle: 'Minimal 15 transaksi, diurutkan menurut profit factor lalu net R.', valueSize: 14),
+                  _InfoCard(title: 'HASIL WALK-FORWARD', value: '${backtest!['best']}', subtitle: 'Gabungan 5 fold di luar data seleksi.', valueSize: 14),
                   _InfoCard(title: 'ENTRY: LIMIT DI ZONA', value: 'Perbandingan manajemen posisi', subtitle: _matrixLines(backtest!['matrix'], 'limit'), valueSize: 14),
                   _InfoCard(title: 'ENTRY: KONFIRMASI CANDLE 15M', value: 'Perbandingan manajemen posisi', subtitle: _matrixLines(backtest!['matrix'], 'confirm'), valueSize: 14),
                   _InfoCard(title: 'FILTER KUALITAS ENTRY', value: '${backtest!['quality_best'] ?? 'Belum diuji'}', subtitle: _qualityLines(backtest!['quality_matrix']), valueSize: 14),
@@ -459,7 +472,7 @@ class _HomePageState extends State<HomePage> {
                       subtitle: 'Entry ${t['entry']} → Exit ${t['exit']}',
                     ))),
               ] else ...[
-                _InfoCard(title: 'METODE', value: backtestMethod == 'engine' ? 'Mesin institusional' : 'EMA50 / EMA200 + RSI14', subtitle: backtestMethod == 'engine' ? 'Struktur 1H · FVG/OB · likuiditas · TP1 50% lalu BE, TP2 · order limit 12 jam · data 15M hingga 5000 candle' : 'Entry candle berikutnya · SL 1,5 ATR · TP 2R'),
+                _InfoCard(title: 'METODE', value: backtestMethod == 'engine' ? 'Mesin institusional' : 'EMA50 / EMA200 + RSI14', subtitle: backtestMethod == 'engine' ? 'Struktur 1H · FVG/OB · likuiditas · TP1 50% lalu BE, TP2 · order limit 12 jam · data 15M hingga 25.000 candle' : 'Entry candle berikutnya · SL 1,5 ATR · TP 2R'),
                 const _InfoCard(title: 'PILIHAN INSTRUMEN', value: 'XAUUSD · USDJPY · EURUSD · GBPUSD', subtitle: 'Jalankan backtest satu per satu agar hasil tiap instrumen tidak tercampur. Perhitungan berjalan di HP; data candle diambil langsung dari Twelve Data.'),
                 const _InfoCard(title: 'CATATAN', value: 'Technical Backtest dahulu', subtitle: 'AI/Gemini tidak dipanggil untuk candle historis. AI Backtest memerlukan metode historis tersendiri dan pengujian biaya API.', valueSize: 15),
               ],
@@ -487,7 +500,7 @@ class _HomePageState extends State<HomePage> {
               const SizedBox(height: 10),
               _InfoCard(title: 'STATUS PENGATURAN', value: settingsStatus, subtitle: 'Gemini, Twelve Data, dan Marketaux key disimpan menggunakan Android secure storage.'),
               const _InfoCard(title: 'MODE', value: 'Tanpa backend', subtitle: 'Analisis, berita, dan backtest berjalan langsung dari aplikasi. Tidak ada URL server atau Render yang perlu diatur.', valueSize: 16),
-              const _InfoCard(title: 'BATAS REQUEST', value: 'Perhatikan kuota API', subtitle: 'Satu analisis memakai 4 request Twelve Data (hingga 300 candle per timeframe) dan 1 request Marketaux. Satu backtest memakai 1 request Twelve Data. Periksa batas paket masing-masing provider.', valueSize: 16),
+              const _InfoCard(title: 'BATAS REQUEST', value: 'Perhatikan kuota API', subtitle: 'Satu analisis memakai 4 request Twelve Data (hingga 300 candle per timeframe) dan 1 request Marketaux. Satu backtest mesin institusional memakai sekitar 5 request Twelve Data dengan jeda antar request. Periksa batas paket masing-masing provider.', valueSize: 16),
               const _InfoCard(title: 'NOTIFIKASI', value: 'Telegram tidak aktif', subtitle: 'Notifikasi Telegram dijalankan oleh backend lama dan tidak termasuk di v5.', valueSize: 16),
             ],
             const SizedBox(height: 12),

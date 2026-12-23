@@ -77,13 +77,44 @@ class TwelveDataClient {
     return p;
   }
 
+  /// Ambil riwayat 15M mundur per 5000 candle sampai [target].
+  /// Jeda antar request menjaga batas per menit paket gratis.
+  Future<List<Candle>> history15m(String symbol, {int target = 25000}) async {
+    final byTime = <String, Candle>{};
+    String? end;
+    while (byTime.length < target) {
+      final before = byTime.length;
+      final List<Candle> page;
+      try {
+        page = await series(symbol, '15min', 5000, endDate: end);
+      } on ApiException {
+        if (byTime.isEmpty) rethrow;
+        // Jangan diam-diam memakai data terpotong.
+        throw ApiException('Riwayat $symbol berhenti di ${byTime.length} candle. Cek kuota Twelve Data lalu coba lagi.');
+      }
+      for (final c in page) {
+        byTime[c.time] = c;
+      }
+      if (byTime.length == before) break;
+      end = page.first.time;
+      if (byTime.length < target) await Future.delayed(const Duration(seconds: 8));
+    }
+    final out = byTime.values.toList()..sort((a, b) => a.time.compareTo(b.time));
+    final last = DateTime.tryParse('${out.last.time.replaceFirst(' ', 'T')}Z');
+    if (last != null && last.add(const Duration(minutes: 15)).isAfter(DateTime.now().toUtc())) {
+      out.removeLast();
+    }
+    return out;
+  }
+
   /// Candle urut dari lama ke terbaru.
-  Future<List<Candle>> series(String symbol, String interval, int size) async {
+  Future<List<Candle>> series(String symbol, String interval, int size, {String? endDate}) async {
     final m = await _get('/time_series', {
       'symbol': symbol,
       'interval': interval,
       'outputsize': '$size',
       'timezone': 'UTC',
+      if (endDate != null) 'end_date': endDate,
     });
     final values = m['values'];
     if (values is! List || values.isEmpty) {

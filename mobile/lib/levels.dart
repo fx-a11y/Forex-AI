@@ -107,9 +107,10 @@ List<Candle> _mirror(List<Candle> c) =>
     c.map((x) => Candle(x.time, -x.open, -x.low, -x.high, -x.close)).toList();
 
 /// [m15] dan [h1] urut dari lama ke terbaru. [price] harga terkini.
-PlanOutcome buildPlan(String direction, List<Candle> m15, List<Candle> h1, double price) {
-  if (direction == 'BUY') return _planLong(m15, h1, price);
-  final r = _planLong(_mirror(m15), _mirror(h1), -price);
+/// [useEma50] bawaan true agar mesin LIVE tidak berubah.
+PlanOutcome buildPlan(String direction, List<Candle> m15, List<Candle> h1, double price, {bool useEma50 = true}) {
+  if (direction == 'BUY') return _planLong(m15, h1, price, useEma50);
+  final r = _planLong(_mirror(m15), _mirror(h1), -price, useEma50);
   final p = r.plan;
   if (p == null) return r;
   return PlanOutcome(
@@ -215,7 +216,7 @@ double? _prevDayHigh(List<Candle> c) {
   return hi;
 }
 
-PlanOutcome _planLong(List<Candle> m15, List<Candle> h1, double price) {
+PlanOutcome _planLong(List<Candle> m15, List<Candle> h1, double price, bool useEma50) {
   if (m15.length < 60 || h1.length < 60) {
     return const PlanOutcome(null, 'data candle belum cukup untuk membangun zona.');
   }
@@ -254,7 +255,7 @@ PlanOutcome _planLong(List<Candle> m15, List<Candle> h1, double price) {
 
   final zones = _demandZones(m15, atrArr);
   final e50 = ema(m15.map((x) => x.close).toList(), 50).last;
-  if (e50 < price) {
+  if (useEma50 && e50 < price) {
     zones.add(_Zone(e50 - 0.25 * atr, e50 + 0.25 * atr, e50 - 0.25 * atr, m15.length - 1, 'EMA50'));
   }
 

@@ -381,7 +381,7 @@ List<Map<String, dynamic>> _runPass(
       final m15w = m15.sublist(t - 299, t + 1);
       final dir = decideDirection(structureBias(h1w), emaTrend(h1w), emaTrend(m15w));
       if (dir == null) return null;
-      final plan = buildPlan(dir, m15w, h1w, m15[t].close).plan;
+      final plan = buildPlan(dir, m15w, h1w, m15[t].close, useEma50: false).plan;
       if (plan == null) return null;
       final atrs = atrSeries(m15w).where((v) => !v.isNaN).toList();
       final recent = atrs.sublist(math.max(0, atrs.length - 100));

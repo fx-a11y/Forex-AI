@@ -399,6 +399,11 @@ List<Map<String, dynamic>> _runPass(
     final p = plan;
     final isBuy = p.direction == 'BUY';
     final mid = (p.entryLow + p.entryHigh) / 2;
+    // Tolak setup jika biaya melebihi 10% jarak SL (diketahui saat sinyal).
+    if (_costPrice > 0.10 * (mid - p.stopLoss).abs()) {
+      t += 2;
+      continue;
+    }
     final expire = math.min(m15.length - 1, t + 48);
 
     var entry = mid;

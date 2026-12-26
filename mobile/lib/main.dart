@@ -440,6 +440,10 @@ class _HomePageState extends State<HomePage> {
                   _InfoCard(title: 'ZONA DISCOUNT', value: _wrPf((backtest!['by_location'] as Map)['discount']), subtitle: _detail((backtest!['by_location'] as Map)['discount']), valueSize: 16),
                   _InfoCard(title: 'ZONA EKUILIBRIUM / PREMIUM', value: _wrPf((backtest!['by_location'] as Map)['premium']), subtitle: _detail((backtest!['by_location'] as Map)['premium']), valueSize: 16),
                 ],
+                if (backtest!['sweep'] is Map) ...[
+                  _InfoCard(title: 'ENTRY SWEEP + CHoCH · OOS 5 FOLD', value: '${backtest!['sweep']['verdict']}', subtitle: 'OOS: ${_short(backtest!['sweep']['oos'])}\nSeluruh data: ${_short(backtest!['sweep']['all'])}\n${(backtest!['sweep']['folds'] as List).asMap().entries.map((e) => 'F${e.key + 1}: ${_short(e.value)}').join('\n')}\n${(backtest!['sweep']['sessions'] as Map).entries.map((e) => '${e.key}: ${_short(e.value)}').join('\n')}', valueSize: 16),
+                  _InfoCard(title: 'ANALISIS KERUGIAN · SWEEP + CHoCH', value: 'Seluruh data', subtitle: (backtest!['sweep']['loss'] as Map).entries.map((g) => '[${g.key}]\n${(g.value as Map).entries.map((e) => '${e.key}: ${_short(e.value)}').join('\n')}').join('\n'), valueSize: 14),
+                ],
                 if (backtest!['comparison'] is List) ...[
                   _InfoCard(title: 'WALK-FORWARD GABUNGAN (OOS)', value: '${backtest!['walk_forward_verdict']}', subtitle: _short(backtest!['walk_forward_total']), valueSize: 16),
                   _InfoCard(title: 'WALK-FORWARD OOS PER SESI', value: 'Gabungan 5 fold', subtitle: (backtest!['walk_forward_sessions_total'] as Map).entries.map((e) => '${e.key}: ${(e.value as Map)['verdict']} · ${_short(e.value)}').join('\n'), valueSize: 14),

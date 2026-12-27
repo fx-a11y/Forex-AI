@@ -442,6 +442,7 @@ class _HomePageState extends State<HomePage> {
                 ],
                 if (backtest!['sweep'] is Map) ...[
                   _InfoCard(title: 'ENTRY SWEEP + CHoCH · OOS 5 FOLD', value: '${backtest!['sweep']['verdict']}', subtitle: 'OOS: ${_short(backtest!['sweep']['oos'])}\nSeluruh data: ${_short(backtest!['sweep']['all'])}\n${(backtest!['sweep']['folds'] as List).asMap().entries.map((e) => 'F${e.key + 1}: ${_short(e.value)}').join('\n')}\n${(backtest!['sweep']['sessions'] as Map).entries.map((e) => '${e.key}: ${_short(e.value)}').join('\n')}', valueSize: 16),
+                  _InfoCard(title: 'CORONG SETUP · SWEEP + CHoCH', value: 'Candle dipakai: ${backtest!['candles_used']}', subtitle: (backtest!['sweep']['funnel'] as Map).entries.map((e) => '${e.key}: ${e.value}').join('\n'), valueSize: 14),
                   _InfoCard(title: 'ANALISIS KERUGIAN · SWEEP + CHoCH', value: 'Seluruh data', subtitle: (backtest!['sweep']['loss'] as Map).entries.map((g) => '[${g.key}]\n${(g.value as Map).entries.map((e) => '${e.key}: ${_short(e.value)}').join('\n')}').join('\n'), valueSize: 14),
                 ],
                 if (backtest!['comparison'] is List) ...[

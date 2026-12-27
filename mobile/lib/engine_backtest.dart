@@ -351,7 +351,7 @@ bool _passesQualityFilter(String filter, TradePlan plan, List<Candle> m15w) {
 /// Urutan wajib setelah sinyal: harga masuk zona FVG/OB, menyapu swing low
 /// (ditutup kembali di atasnya), lalu candle berikutnya ditutup di atas swing
 /// high terakhir (CHoCH). SELL dicerminkan lewat tanda [s].
-({int index, int done, double extreme}) _sweepChoch(
+({int index, int done, double extreme, int stage}) _sweepChoch(
     List<Candle> m15, TradePlan p, int t, int expire) {
   final isBuy = p.direction == 'BUY';
   final s = isBuy ? 1.0 : -1.0;
@@ -372,6 +372,7 @@ bool _passesQualityFilter(String filter, TradePlan plan, List<Candle> m15w) {
 
   final zoneTop = isBuy ? p.entryHigh : -p.entryLow;
   var touched = false;
+  // Tahap terjauh: 0 tidak menyentuh zona, 1 zona, 2 sweep, 3 CHoCH.
   double? choch;
   var extreme = double.infinity;
   final last = math.min(expire, m15.length - 2);
@@ -379,11 +380,11 @@ bool _passesQualityFilter(String filter, TradePlan plan, List<Candle> m15w) {
     touched = touched || lo(j) <= zoneTop;
     // Batal: zona jebol (close melewati SL) atau TP1 tercapai sebelum entry.
     if (close(j) < s * p.stopLoss || hi(j) >= s * p.tp1) {
-      return (index: -1, done: j, extreme: 0.0);
+      return (index: -1, done: j, extreme: 0.0, stage: choch != null ? 2 : (touched ? 1 : 0));
     }
     if (choch != null) {
       extreme = math.min(extreme, lo(j));
-      if (close(j) > choch) return (index: j, done: j, extreme: s * extreme);
+      if (close(j) > choch) return (index: j, done: j, extreme: s * extreme, stage: 3);
     } else if (touched) {
       final ref = pivot(j - 1, true);
       if (ref != null && lo(j) < ref && close(j) > ref) {
@@ -392,7 +393,7 @@ bool _passesQualityFilter(String filter, TradePlan plan, List<Candle> m15w) {
       }
     }
   }
-  return (index: -1, done: expire, extreme: 0.0);
+  return (index: -1, done: expire, extreme: 0.0, stage: choch != null ? 2 : (touched ? 1 : 0));
 }
 
 List<Map<String, dynamic>> _runPass(
@@ -407,6 +408,7 @@ List<Map<String, dynamic>> _runPass(
   int? entryEnd,
   bool legacy = false,
   bool sweep = false, // entry: zona -> liquidity sweep -> CHoCH 15M
+  Map<String, int>? funnel,
 }) {
   final trades = <Map<String, dynamic>>[];
   var hp = 0;
@@ -466,6 +468,13 @@ List<Map<String, dynamic>> _runPass(
     if (sweep) {
       final entryAt = _sweepChoch(m15, p, t, expire);
       done = entryAt.done;
+      void count(String k) {
+        if (funnel != null) funnel[k] = (funnel[k] ?? 0) + 1;
+      }
+      count('Sinyal dengan zona FVG/OB');
+      if (entryAt.stage >= 1) count('Harga masuk zona');
+      if (entryAt.stage >= 2) count('Terjadi sweep');
+      if (entryAt.stage >= 3) count('Terjadi CHoCH');
       if (entryAt.index < 0) {
         t = math.max(done + 1, t + 2);
         continue;
@@ -476,6 +485,7 @@ List<Map<String, dynamic>> _runPass(
       skipFirst = false;
       stop = isBuy ? entryAt.extreme - 0.1 * sig.atr : entryAt.extreme + 0.1 * sig.atr;
       if (_costPrice > 0.10 * (entry - stop).abs()) {
+        count('Ditolak: biaya > 10% SL');
         t = fillIdx + 1;
         continue;
       }
@@ -1010,7 +1020,8 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
   final disc = _stats(limitTrades.where((x) => x['discount'] == true).toList());
   final prem = _stats(limitTrades.where((x) => x['discount'] != true).toList());
   final wfAll = _stats(wfTrades);
-  final sweepAll = _runPass(m15, hours, true, costR, 'BE', sweep: true);
+  final funnel = <String, int>{};
+  final sweepAll = _runPass(m15, hours, true, costR, 'BE', sweep: true, funnel: funnel);
   final sweepOos = [for (final f in sweepFolds) ...f];
   final sweepSessions = sweepOos.map((x) => '${x['session']}').toSet();
   final comparison = [
@@ -1027,6 +1038,7 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     'comparison': comparison,
     'sweep': {
       'all': _stats(sweepAll),
+      'funnel': {...funnel, 'Jadi transaksi': sweepAll.length},
       'oos': _stats(sweepOos),
       'verdict': _verdict(_stats(sweepOos)),
       'folds': [for (final f in sweepFolds) _stats(f)],

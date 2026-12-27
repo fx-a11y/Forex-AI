@@ -586,7 +586,11 @@ List<Map<String, dynamic>> _runPass(
     // jenis entry. Limit dapat terisi pada harga yang memburuk/lebih baik,
     // sedangkan konfirmasi sering masuk setelah harga menjauh dari zona.
     // Menilai RR dari titik tengah zona saja dapat melebih-lebihkan kualitas.
-    final rrAtFill = (isBuy ? p.tp1 - entry : entry - p.tp1) / risk;
+    // Sweep + CHoCH: target dalam kelipatan R dari harga entry aktual.
+    final dirSign = isBuy ? 1.0 : -1.0;
+    final tp1 = sweep ? entry + dirSign * 1.5 * risk : p.tp1;
+    final tp2 = sweep ? entry + dirSign * 3.0 * risk : p.tp2;
+    final rrAtFill = (isBuy ? tp1 - entry : entry - tp1) / risk;
     if (!rrAtFill.isFinite || rrAtFill < 1.2) {
       t = math.max(fillIdx + 1, t + 2);
       continue;
@@ -597,11 +601,11 @@ List<Map<String, dynamic>> _runPass(
     final sign = isBuy ? 1.0 : -1.0;
     _Sim sim(List<double> tg, List<double> w, bool be) =>
         _simulate(m15, startIdx, isBuy, entry, stop, risk, tg, w, be, skipFirst, legacy: legacy);
-    final base = sim([p.tp1, p.tp2], [0.5, 0.5], true);
-    final noBe = sim([p.tp1, p.tp2], [0.5, 0.5], false);
+    final base = sim([tp1, tp2], [0.5, 0.5], true);
+    final noBe = sim([tp1, tp2], [0.5, 0.5], false);
     final t15 = sim([entry + sign * 1.5 * risk], [1.0], false);
     final t2 = sim([entry + sign * 2.0 * risk], [1.0], false);
-    final tp1Only = sim([p.tp1], [1.0], false);
+    final tp1Only = sim([tp1], [1.0], false);
 
     final selectedSim = switch (sequenceMode) {
       'NOBE' => noBe,
@@ -624,7 +628,7 @@ List<Map<String, dynamic>> _runPass(
       'exit': selectedSim.exitPrice == null ? '—' : _round(selectedSim.exitPrice!, 5),
       'exit_reason': selectedSim.exitReason,
       'stop_loss': _round(stop, 5),
-      'take_profit': _round(p.tp1, 5),
+      'take_profit': _round(tp1, 5),
       // Metadata untuk audit kualitas entry; tidak dipakai untuk memilih hasil.
       'rr1_at_fill': _round(rrAtFill, 3),
       'zone_width': _round((p.entryHigh - p.entryLow).abs(), 5),

@@ -68,3 +68,12 @@ Perubahan pada `mobile/lib/engine_backtest.dart`:
 - Lingkungan kerja ini tidak menyediakan Dart/Flutter SDK, sehingga `dart format`, `flutter analyze`, unit test, dan build APK belum dapat dijalankan di sini.
 - Asumsi biaya instrumen masih estimasi harga tetap; spread variabel, komisi akun, swap, dan slippage broker belum dimodelkan. `FOLD_MARK_TO_MARKET` juga merupakan penilaian statistik pada batas fold, bukan simulasi likuidasi aktual.
 - Hasil strategi belum boleh dinyatakan lolos sebelum build, backtest ulang, dan pemeriksaan laporan OOS dilakukan.
+
+
+## Koreksi tambahan batas pencarian entry antar-fold (28 Desember 2026)
+
+- Masa berlaku setup/entry kini dibatasi sampai candle terakhir di dalam fold (`entryEnd - 1`), bukan hanya membatasi candle awal sinyal.
+- Setup yang tidak mendapat fill sebelum batas fold tidak boleh memakai candle fold berikutnya untuk menentukan apakah order akan terisi.
+- Pemeriksaan defensif untuk fill di luar fold menggunakan `continue`, bukan `break`, agar satu setup yang kedaluwarsa tidak menghentikan pencarian sinyal berikutnya di fold yang sama.
+- Ini memperbaiki integritas batas OOS; tidak mengubah indikator, filter kualitas, target, stop, atau syarat seleksi minimal 8 transaksi, Net positif, dan PF > 1.
+- Tetap perlu diverifikasi melalui `dart format`, `flutter analyze`, build APK, dan pengujian dengan data historis yang sama. Belum ada klaim bahwa strategi sudah profit.

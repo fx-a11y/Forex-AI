@@ -53,3 +53,18 @@ Catatan: 5.000 candle 15 menit hanya mencakup rentang historis terbatas (tergant
 - Pemilihan sesi tidak dilakukan berdasarkan hasil OOS; semua sesi ditampilkan agar mengurangi bias pemilihan.
 - Jam sesi tetap mengasumsikan timestamp candle UTC. Hasil bergantung pada zona waktu timestamp yang diberikan API.
 - Perubahan hanya pada mesin dan tampilan backtest; LIVE tidak diubah.
+
+## Audit lanjutan 3I.2–3I.5 (28 Desember 2026)
+
+Perubahan pada `mobile/lib/engine_backtest.dart`:
+
+1. **Batas fold walk-forward untuk entry dan exit.** Semua jalur OOS walk-forward global dan per sesi sekarang mengirim `exitEnd` yang sama dengan `testEnd`. Simulasi hanya membaca candle sampai indeks `testEnd - 1`; posisi yang masih terbuka dinilai mark-to-market pada close candle terakhir fold dan diberi `FOLD_MARK_TO_MARKET`. Dengan demikian hasil posisi tidak memakai candle fold berikutnya. Posisi ini dihitung sebagai hasil fold pada harga penilaian batas periode, bukan diklaim sebagai fill broker.
+2. **Validasi irisan zona pada Liquidity Sweep.** Status “harga masuk zona” hanya aktif jika rentang high-low candle benar-benar beririsan dengan batas atas dan bawah zona FVG/OB. Sebelumnya pemeriksaan satu sisi dapat menandai candle yang sudah jauh melewati zona sebagai sentuhan.
+3. **Klasifikasi sesi berdasarkan candle fill.** Filter sesi dan metadata sesi kini menggunakan timestamp candle yang benar-benar menjadi harga entry (`fillIdx`), bukan candle setelahnya. Ini menghindari salah klasifikasi di sekitar pergantian sesi.
+
+### Batas verifikasi
+
+- Perubahan kode telah diterapkan ke sumber ZIP.
+- Lingkungan kerja ini tidak menyediakan Dart/Flutter SDK, sehingga `dart format`, `flutter analyze`, unit test, dan build APK belum dapat dijalankan di sini.
+- Asumsi biaya instrumen masih estimasi harga tetap; spread variabel, komisi akun, swap, dan slippage broker belum dimodelkan. `FOLD_MARK_TO_MARKET` juga merupakan penilaian statistik pada batas fold, bukan simulasi likuidasi aktual.
+- Hasil strategi belum boleh dinyatakan lolos sebelum build, backtest ulang, dan pemeriksaan laporan OOS dilakukan.

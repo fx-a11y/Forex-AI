@@ -221,12 +221,20 @@ _Sim _simulate(
   bool moveBe,
   bool skipTargetsFirst, {
   bool legacy = false,
+  int? endExclusive,
 }) {
+  final end = math.min(m.length, endExclusive ?? m.length);
+  if (from >= end) {
+    final markIndex = math.max(0, end - 1);
+    final mark = m[markIndex].close;
+    final openR = (isBuy ? mark - entry : entry - mark) / risk;
+    return _Sim(openR, markIndex, openAtEnd: false, exitPrice: mark, exitReason: 'FOLD_MARK_TO_MARKET');
+  }
   var sl = sl0;
   var realized = 0.0;
   var remaining = 1.0;
   var next = 0;
-  for (var j = from; j < m.length; j++) {
+  for (var j = from; j < end; j++) {
     final b = m[j];
     // Stop order gap handling: bila candle dibuka melewati SL, eksekusi
     // diasumsikan pada harga open, bukan harga SL yang sudah terlewati.
@@ -273,9 +281,15 @@ _Sim _simulate(
       if (moveBe && next == 1) sl = entry;
     }
   }
-  final last = m.last.close;
+  // Mark-to-market tepat pada candle terakhir yang termasuk periode uji.
+  // Jangan biarkan posisi fold ini memakai harga dari fold berikutnya.
+  final lastIndex = end - 1;
+  final last = m[lastIndex].close;
   final openR = (isBuy ? last - entry : entry - last) / risk;
-  return _Sim(realized + remaining * openR, m.length - 1, openAtEnd: true, exitPrice: null, exitReason: 'OPEN_AT_END');
+  if (endExclusive != null) {
+    return _Sim(realized + remaining * openR, lastIndex, openAtEnd: false, exitPrice: last, exitReason: 'FOLD_MARK_TO_MARKET');
+  }
+  return _Sim(realized + remaining * openR, lastIndex, openAtEnd: true, exitPrice: null, exitReason: 'OPEN_AT_END');
 }
 
 
@@ -371,13 +385,16 @@ bool _passesQualityFilter(String filter, TradePlan plan, List<Candle> m15w) {
   }
 
   final zoneTop = isBuy ? p.entryHigh : -p.entryLow;
+  final zoneBottom = isBuy ? p.entryLow : -p.entryHigh;
   var touched = false;
   // Tahap terjauh: 0 tidak menyentuh zona, 1 zona, 2 sweep, 3 CHoCH.
   double? choch;
   var extreme = double.infinity;
   final last = math.min(expire, m15.length - 2);
   for (var j = t + 1; j <= last; j++) {
-    touched = touched || lo(j) <= zoneTop;
+    // Candle harus benar-benar beririsan dengan rentang zona, bukan sekadar
+    // berada di bawah/di atas salah satu batasnya.
+    touched = touched || (hi(j) >= zoneBottom && lo(j) <= zoneTop);
     // Batal: zona jebol (close melewati SL) atau TP1 tercapai sebelum entry.
     if (close(j) < s * p.stopLoss || hi(j) >= s * p.tp1) {
       return (index: -1, done: j, extreme: 0.0, stage: choch != null ? 2 : (touched ? 1 : 0));
@@ -406,6 +423,7 @@ List<Map<String, dynamic>> _runPass(
   String? sessionFilter,
   int startAt = 400,
   int? entryEnd,
+  int? exitEnd, // batas eksklusif candle untuk menutup/menilai posisi di fold yang sama
   bool legacy = false,
   bool sweep = false, // entry: zona -> liquidity sweep -> CHoCH 15M
   Map<String, int>? funnel,
@@ -569,7 +587,8 @@ List<Map<String, dynamic>> _runPass(
     }
 
     if (entryEnd != null && fillIdx >= entryEnd) break;
-    final execIdx = (!legacy && confirm) ? startIdx : fillIdx;
+    // Sesi ditentukan dari candle fill aktual, bukan candle sesudahnya.
+    final execIdx = fillIdx;
 
     // Filter sesi diterapkan berdasarkan waktu entry aktual, bukan waktu sinyal.
     if (sessionFilter != null && _sessionOf(m15[execIdx].time) != sessionFilter) {
@@ -600,7 +619,7 @@ List<Map<String, dynamic>> _runPass(
     final ratio = sig.atrRatio;
     final sign = isBuy ? 1.0 : -1.0;
     _Sim sim(List<double> tg, List<double> w, bool be) =>
-        _simulate(m15, startIdx, isBuy, entry, stop, risk, tg, w, be, skipFirst, legacy: legacy);
+        _simulate(m15, startIdx, isBuy, entry, stop, risk, tg, w, be, skipFirst, legacy: legacy, endExclusive: exitEnd);
     final base = sim([tp1, tp2], [0.5, 0.5], true);
     final noBe = sim([tp1, tp2], [0.5, 0.5], false);
     final t15 = sim([entry + sign * 1.5 * risk], [1.0], false);
@@ -833,7 +852,7 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
           }
         }
       }
-      final baselineRows = _runPass(m15, hours, false, costR, 'BE', startAt: testStart, entryEnd: testEnd);
+      final baselineRows = _runPass(m15, hours, false, costR, 'BE', startAt: testStart, entryEnd: testEnd, exitEnd: testEnd);
       sweepFolds.add(_runPass(m15, hours, true, costR, 'BE', startAt: testStart, entryEnd: testEnd, sweep: true));
       if (chosen == null || chosenStats == null) {
         walkForward.add({
@@ -847,7 +866,7 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
         });
         continue;
       }
-      final selectedRows = _runPass(m15, hours, chosen['entry'] == 'confirm', costR, 'BE', qualityFilter: chosen['filter'] as String, startAt: testStart, entryEnd: testEnd);
+      final selectedRows = _runPass(m15, hours, chosen['entry'] == 'confirm', costR, 'BE', qualityFilter: chosen['filter'] as String, startAt: testStart, entryEnd: testEnd, exitEnd: testEnd);
       wfTrades.addAll(selectedRows);
       walkForward.add({
         'fold': fold + 1,
@@ -905,7 +924,7 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
       final baselineRows = _runPass(
         m15, hours, false, costR, 'BE',
         sessionFilter: sessionName,
-        startAt: testStart, entryEnd: testEnd,
+        startAt: testStart, entryEnd: testEnd, exitEnd: testEnd,
       );
       if (chosen == null || chosenStats == null) {
         sessionWalkForward.add({
@@ -926,7 +945,7 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
         m15, hours, chosen['entry'] == 'confirm', costR, 'BE',
         qualityFilter: chosen['filter'] as String,
         sessionFilter: sessionName,
-        startAt: testStart, entryEnd: testEnd,
+        startAt: testStart, entryEnd: testEnd, exitEnd: testEnd,
       );
       (wfSessionTrades[sessionName] ??= []).addAll(selectedRows);
       sessionWalkForward.add({
@@ -1093,7 +1112,7 @@ Map<String, dynamic> runEngineBacktest(String pair, List<Candle> m15, {double co
     'best': 'Walk-forward OOS: ${_verdict(wfAll)} · PF ${wfAll['profit_factor'] ?? '—'} · net ${wfAll['net_r']} R (${wfAll['closed_total']} trx)',
     'trades': limitTrades.length > 100 ? limitTrades.sublist(limitTrades.length - 100) : limitTrades,
     'disclaimer':
-        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter tunggal, enam kombinasi pasangan, gabungan seluruh filter, dan filter sesi diuji secara terpisah. Validasi kronologis 70/30 dan expanding walk-forward lima fold global dan lima fold terpisah untuk setiap sesi; kandidat sesi dipilih hanya dari transaksi sesi tersebut menggunakan skor gabungan net R, drawdown, PF, dan reliabilitas sampel; OOS memakai data sebelum batas hanya sebagai warm-up dan hanya membuka transaksi setelah batas. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. OB yang sudah dimitigasi dibuang; FVG hanya memakai candle formasi yang sudah selesai dan zona yang belum full-fill. Limit gap memakai open jika lebih baik dan dilewati jika open sudah menembus SL. Eksekusi gap pada stop/target menggunakan open candle; slippage tambahan belum dimodelkan. Biaya per instrumen ${_costPrice} (satuan harga, asumsi), dibagi jarak SL; swap dan slippage variabel belum dihitung. Jam sesi dihitung dari jam lokal Tokyo, London, dan New York; perubahan DST London/New York diperhitungkan dari timestamp UTC. Wajib uji out-of-sample dan forward test.',
+        'Backtest historis mesin level institusional, tanpa Gemini dan filter momentum 5M. Filter tunggal, enam kombinasi pasangan, gabungan seluruh filter, dan filter sesi diuji secara terpisah. Validasi kronologis 70/30 dan expanding walk-forward lima fold global dan lima fold terpisah untuk setiap sesi; kandidat sesi dipilih hanya dari transaksi sesi tersebut menggunakan skor gabungan net R, drawdown, PF, dan reliabilitas sampel; OOS memakai data sebelum batas hanya sebagai warm-up dan hanya membuka transaksi setelah batas; seluruh posisi ditutup secara mark-to-market pada candle terakhir fold agar tidak membawa hasil ke fold berikutnya. Setiap metode manajemen juga memiliki jalur transaksi independen. Sweep memakai pivot 2 candle kanan yang telah terkonfirmasi. OB yang sudah dimitigasi dibuang; FVG hanya memakai candle formasi yang sudah selesai dan zona yang belum full-fill. Limit gap memakai open jika lebih baik dan dilewati jika open sudah menembus SL. Eksekusi gap pada stop/target menggunakan open candle; slippage tambahan belum dimodelkan. Biaya per instrumen ${_costPrice} (satuan harga, asumsi), dibagi jarak SL; swap dan slippage variabel belum dihitung. Jam sesi dihitung dari jam lokal Tokyo, London, dan New York; perubahan DST London/New York diperhitungkan dari timestamp UTC. Wajib uji out-of-sample dan forward test.',
   };
 }
 

@@ -473,7 +473,11 @@ List<Map<String, dynamic>> _runPass(
       t += 2;
       continue;
     }
-    final expire = math.min(m15.length - 1, t + 48);
+    // Batas entry fold bersifat eksklusif. Jangan mencari fill memakai candle
+    // dari fold berikutnya: itu dapat membocorkan informasi masa depan dan
+    // menghentikan loop terlalu awal ketika setup lama baru terisi setelah fold.
+    final entryLast = entryEnd == null ? m15.length - 1 : entryEnd - 1;
+    final expire = math.min(math.min(m15.length - 1, t + 48), entryLast);
 
     var entry = mid;
     var startIdx = 0;
@@ -586,7 +590,13 @@ List<Map<String, dynamic>> _runPass(
       fillIdx = conf;
     }
 
-    if (entryEnd != null && fillIdx >= entryEnd) break;
+    // Secara defensif, entry di luar fold tidak boleh dicatat. Gunakan continue,
+    // bukan break, agar satu setup yang kedaluwarsa tidak menghentikan pencarian
+    // sinyal lain yang masih dapat terisi di dalam fold yang sama.
+    if (entryEnd != null && fillIdx >= entryEnd) {
+      t = math.max(fillIdx + 1, t + 2);
+      continue;
+    }
     // Sesi ditentukan dari candle fill aktual, bukan candle sesudahnya.
     final execIdx = fillIdx;
 
